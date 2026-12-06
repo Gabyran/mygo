@@ -172,38 +172,41 @@ is the median of six runs of Go's benchmarks.
 
 | A frame of | 0.11 | 1.0 | |
 |---|---:|---:|---:|
-| 1,000 labels, none of which changed | 345 µs | 2.1 µs | 163× faster |
-| 1,000 labels, one of which changed | 339 µs | 107 µs | 3.2× faster |
-| a 50 KB Markdown reply at rest | 1,100 µs | 2.1 µs | 527× faster |
-| a 50 KB Markdown reply streaming in | 634 µs | 160 µs | 4.0× faster |
-| a 100,000-line file in the code editor, scrolling | 504 µs | 119 µs | 4.2× faster |
-| a 100,000-line file in the code editor, typing | 572 µs | 355 µs | 1.6× faster |
-| the diff viewer, scrolling | 815 µs | 128 µs | 6.4× faster |
-| the rich text editor, typing | 800 µs | 461 µs | 1.7× faster |
-| a column of 1,000 rows moving | 712 µs | 73 µs | 9.7× faster |
-| a list of 100,000 rows scrolling | 146 µs | 59 µs | 2.5× faster |
-| a dashboard updating live | 181 µs | 53 µs | 3.4× faster |
-| a chart of 15,000 points streaming | 3.65 ms | 2.44 ms | 1.5× faster |
+| 1,000 labels, none of which changed | 239 µs | 2.0 µs | 117× faster |
+| 1,000 labels, one of which changed | 308 µs | 107 µs | 2.9× faster |
+| a 50 KB Markdown reply at rest | 1,116 µs | 2.1 µs | 535× faster |
+| a 50 KB Markdown reply streaming in | 648 µs | 162 µs | 4.0× faster |
+| a 100,000-line file in the code editor, scrolling | 504 µs | 49 µs | 10× faster |
+| a 100,000-line file in the code editor, typing | 579 µs | 286 µs | 2.0× faster |
+| the diff viewer, scrolling | 837 µs | 122 µs | 6.9× faster |
+| the rich text editor, typing | 799 µs | 438 µs | 1.8× faster |
+| the rich text editor, scrolling | 473 µs | 468 µs | the same |
+| a column of 1,000 rows moving | 707 µs | 71 µs | 9.9× faster |
+| a list of 100,000 rows scrolling | 146 µs | 62 µs | 2.4× faster |
+| a dashboard updating live | 159 µs | 56 µs | 2.8× faster |
+| 300 labels, every one changing | 301 µs | 267 µs | 1.1× faster |
+| a chart of 15,000 points streaming | 2.01 ms | 1.34 ms | 1.5× faster |
 
 Opening a window costs less too. A window of 1,000 labels takes its first
-frame in 0.69 ms instead of 1.54, allocating 1.6 MB instead of 5.3, and
+frame in 0.68 ms instead of 1.53, allocating 1.7 MB instead of 5.5, and
 once it is open the Go heap it keeps is **0.28 MB instead of 10.3 MB**.
-The counter of this post, built for release, is **9.3 MB** on macOS,
+The counter of this post, built for release, is **9.4 MB** on macOS,
 down from 10.2 MB in 0.11. An app with web pages alone is the same size
 as before, as it links none of `ui`.
 
-Two scenes are slower:
+One scene is slower:
 
 | A frame of | 0.11 | 1.0 | |
 |---|---:|---:|---:|
-| 600 boxes, every one moving and changing color | 190 µs | 355 µs | 1.9× slower |
-| the rich text editor, scrolling | 467 µs | 509 µs | 9% slower |
+| 600 boxes, every one moving and changing color | 190 µs | 339 µs | 1.8× slower |
 
-The first is the worst case for a retained engine: every element changes
-every frame, so the bookkeeping that lets 1.0 skip what did not change
-buys nothing. Scenes like it, a particle system or a game board, are
-better drawn by one element with [`Draw`](../../docs/ui/drawing.md),
-which paints them in a single pass.
+It is the worst case for a retained engine: every element changes every
+frame, so the bookkeeping that lets 1.0 skip what did not change buys
+nothing. Each box's new style is looked up in the window's table of
+styles, the price of sharing styles between elements, where 0.11 wrote
+it straight into the box. Scenes like it, a particle system or a game
+board, are better drawn by one element with
+[`Draw`](../../docs/ui/drawing.md), which paints them in a single pass.
 
 ## Linux on GTK 4 and Vulkan
 
