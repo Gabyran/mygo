@@ -23,10 +23,27 @@ func (e *engine) textEvent(ev platform.SurfaceEvent) {
 	}
 }
 
-func (e *engine) compositionEvent(ev platform.SurfaceEvent) {
-	if ed := e.editor(); ed != nil {
-		e.handle(func() { ed.compose(ev.Text, ev.Caret, ev.Replace, ev.From, ev.To) })
+// compositionEvent shows what an input method composes in the focused
+// editor, and reports whether it took it: the input method gives up one
+// left (macOS), rather than compose the next key with it.
+func (e *engine) compositionEvent(ev platform.SurfaceEvent) bool {
+	ed := e.editor()
+	if ed == nil || e.unfocused && ev.Text != "" {
+		// No composition starts in a window without the keyboard,
+		// where text still comes, as the Character Viewer's.
+		return false
 	}
+	if c, ok := ed.(textClient); ok && ev.Text != "" {
+		if r, ok := c.tc.(compositionRefuser); ok {
+			var refused bool
+			e.handle(func() { refused = r.RefusesComposition() })
+			if refused {
+				return false
+			}
+		}
+	}
+	e.handle(func() { ed.compose(ev.Text, ev.Caret, ev.Replace, ev.From, ev.To) })
+	return true
 }
 
 func (e *engine) editor() textEditor {
@@ -41,10 +58,11 @@ func (e *engine) editor() textEditor {
 	return ed
 }
 
-// updateTextInput tells the input method where the focused editor is.
+// updateTextInput tells the input method where the focused editor is:
+// nowhere while the window does not have the keyboard.
 func (e *engine) updateTextInput() {
 	ed := e.editor()
-	if ed == nil {
+	if ed == nil || e.unfocused {
 		if e.textInput != 0 {
 			e.textInput = 0
 			e.host.setTextInput(platform.TextInputState{})
@@ -62,14 +80,15 @@ func (e *engine) updateTextInput() {
 }
 
 // inputStyle is the look of text inputs and text areas.
-var inputStyle = Style{
-	Padding: style.Pad(6, 10), MinHeight: 28, MinWidth: 80, Radius: 6, Overflow: style.Clip,
-	Background: style.Palette.Surface, BorderWidth: 1, BorderColor: style.Palette.Border, Cursor: style.CursorText,
-	Hover:    &Style{BorderColor: style.Palette.BorderStrong},
-	Focused:  &Style{BorderColor: style.Palette.Accent},
-	Disabled: &Style{Opacity: style.Frac(0.45)},
-	Invalid:  &Style{BorderColor: style.Palette.Danger},
-}
+var inputStyle = &lazyStyle{make: func() style.Attr {
+	return style.Of(
+		style.Padding(6, 10), style.MinHeight(28), style.MinWidth(80), style.Radius(6), style.Overflow(style.Clip),
+		style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Cursor(style.CursorText),
+		style.Hover(style.BorderColor(style.Palette.BorderStrong)),
+		style.Focused(style.BorderColor(style.Palette.Accent)),
+		style.Invalid(style.BorderColor(style.Palette.Danger)),
+	)
+}}
 
 // TextInput returns a one-line text field editing value. It keeps the
 // caret, the selection and its history of edits itself: typing sets
@@ -86,7 +105,7 @@ var inputStyle = Style{
 // keyboard.
 func TextInput(value *Signal[string]) *TextInputElement {
 	t := TextInputBase(value)
-	t.baseStyle(inputStyle)
+	t.baseStyle(inputStyle.get())
 	return t
 }
 
@@ -97,7 +116,7 @@ func TextInputBuffer(buf *TextBuffer) *TextInputElement {
 		panic("ui: TextInputBuffer of a nil TextBuffer")
 	}
 	t := TextInputBufferBase(buf)
-	t.baseStyle(inputStyle)
+	t.baseStyle(inputStyle.get())
 	return t
 }
 
@@ -108,7 +127,7 @@ func TextInputBufferBase(buf *TextBuffer) *TextInputElement {
 		panic("ui: TextInputBufferBase of a nil TextBuffer")
 	}
 	c := here()
-	el := c.add(kindBox).baseStyle(Style{Cursor: style.CursorText}).Role(RoleTextField)
+	el := c.add(kindBox).baseStyle(style.Cursor(style.CursorText)).Role(RoleTextField)
 	ed := newTextEdit(c.e, el.id, nil, buf, false)
 	editMenu(el, ed)
 	return &TextInputElement{Element: el, ed: ed}
@@ -131,9 +150,12 @@ type TextInputElement struct {
 	ed *textEdit
 }
 
-// Placeholder shows s while the input is empty.
-func (t *TextInputElement) Placeholder(s string) *TextInputElement {
-	t.ed.setPlaceholder(s)
+// Placeholder shows v while the input is empty. Given a function, signal
+// or memo, it follows it, as a placeholder in the app's language:
+//
+//	ui.TextInput(name).Placeholder(func() string { return msgs().YourName() })
+func (t *TextInputElement) Placeholder[V StringValue](v V) *TextInputElement {
+	t.ed.bindPlaceholder(t.Element, v)
 	return t
 }
 
@@ -183,6 +205,23 @@ func (t *TextInputElement) SetTextSelection(start, end int) *TextInputElement {
 	return t
 }
 
+// ReplaceText puts s in place of the runes of the text from start to
+// end, as an edit of the app's, a step of undo of its own: Undo brings
+// back the text the user had, and Redo s again. A command that writes a
+// message replaces all of it, from 0 to math.MaxInt; a completion, the
+// word before the caret; an OnPaste that reads an image, the selection
+// with a link to it. The offsets are kept within the text, as
+// SetTextSelection's. Setting the value instead takes the new text into
+// the last step, which suits a reformat of what the user typed, not a
+// text that replaces it. As a paste does, it puts the caret after s, and
+// a one-line input takes line breaks as spaces; MaxLength does not cut
+// it, as it does not cut a value the app sets. It does nothing when the
+// runes are s already.
+func (t *TextInputElement) ReplaceText(start, end int, s string) *TextInputElement {
+	t.ed.replaceText(start, end, s)
+	return t
+}
+
 // ReadOnly keeps the text from being changed while on is true: it can
 // still be selected and copied. It takes a bool, or a function, signal or
 // memo giving one.
@@ -204,10 +243,15 @@ func (t *TextInputElement) ReadOnly[V BoolValue](v V) *TextInputElement {
 // A text area takes no Password: only one line hides its text, as on
 // every platform.
 func (t *TextInputElement) Password[V BoolValue](v V) *TextInputElement {
-	ed := t.ed
-	if ed.multi {
-		return t
+	if !t.ed.multi {
+		t.ed.setPassword(v)
 	}
+	return t
+}
+
+// setPassword binds whether the text shows as bullets, kept from being
+// copied and read (Password).
+func (ed *textEdit) setPassword[V BoolValue](v V) {
 	bindBool(v, func(on bool) {
 		if ed.password == on {
 			return
@@ -220,7 +264,6 @@ func (t *TextInputElement) Password[V BoolValue](v V) *TextInputElement {
 		}
 		ed.changed()
 	})
-	return t
 }
 
 // Search tells assistive technology that the input is for searching, as
@@ -234,7 +277,9 @@ func (t *TextInputElement) Search() *TextInputElement {
 
 // AutoComplete is what the suggestions of a text input complete as the
 // user types, which assistive technology tells with the field, as ARIA's
-// aria-autocomplete.
+// aria-autocomplete. Its method:
+//
+//	String() string  the value of aria-autocomplete it is, "" for AutoCompleteNone
 type AutoComplete = platform.AccessAutoComplete
 
 // The kinds of AutoComplete.
@@ -264,6 +309,15 @@ func (t *TextInputElement) AutoComplete(kind AutoComplete) *TextInputElement {
 	return t
 }
 
+// bindPlaceholder shows v in el's empty input, following it.
+func (ed *textEdit) bindPlaceholder[V StringValue](el Element, v V) {
+	bindString(v, func(s string) {
+		if el.node() != 0 {
+			ed.setPlaceholder(s)
+		}
+	})
+}
+
 // setPlaceholder shows s in the empty input, and names it.
 func (ed *textEdit) setPlaceholder(s string) {
 	// The name the last placeholder gave, not one the app gave, follows.
@@ -273,6 +327,10 @@ func (ed *textEdit) setPlaceholder(s string) {
 	ed.placeholder = s
 	ed.e.mark(ed.id, dirtyPaint|dirtyAccess)
 }
+
+// isReadOnly reports whether the text cannot be changed, which leaves the
+// Edit menu's commands it declines to the shortcuts (commandShortcut).
+func (ed *textEdit) isReadOnly() bool { return ed.readOnly }
 
 // setReadOnly binds whether the text can be changed.
 func (ed *textEdit) setReadOnly[V BoolValue](v V) {

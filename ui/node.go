@@ -49,19 +49,20 @@ type node struct {
 
 	// The box layout gave the node, relative to its parent's box.
 	x, y, w, h float32
-	// The last measure: within maxW×maxH it measured mw×mh. The node's
-	// size as last arranged is w×h.
-	maxW, maxH float32
-	mw, mh     float32
-	// mpass is the layout pass that measured it, 0 for none.
-	mpass uint32
-	// The measure before the last, at other bounds: a flex container
-	// measures a child at its own bounds, then at the size it gives it,
-	// and keeps measuring both from frame to frame.
-	maxW2, maxH2 float32
-	mw2, mh2     float32
-	mpass2       uint32
-	laid         bool
+	// The height of its content when it was hw wide was hh, in layout
+	// pass hpass (0 for none), and before that hh2 at hw2: a flex
+	// container measures a child at one width, then lays it out at
+	// another, and keeps measuring both from frame to frame
+	// (naturalHeight). The node's size as last arranged is w×h.
+	hw, hh   float32
+	hpass    uint32
+	hw2, hh2 float32
+	hpass2   uint32
+	// imax and imin are the max-content and min-content widths of its
+	// content in layout pass ipass, 0 for none (contentWidths).
+	imax, imin float32
+	ipass      uint32
+	laid       bool
 	// whole says that nothing of what it painted was left out for being
 	// out of view, so that it can be replayed translated.
 	whole bool
@@ -76,9 +77,25 @@ type node struct {
 	// kept for that frame alone, as an icon the first time it shows,
 	// which the next frame draws over: it paints anew, not copied.
 	fleeting bool
+	// lcd tells that it painted on an opaque background, where its
+	// glyphs take subpixels (Painter.opaque): what it painted is copied
+	// only on one again.
+	lcd bool
 	// styled tells what the app's style is made of (appStatic and the
 	// others).
 	styled uint8
+	// lifted says the node flies with a Match (match.go): it paints over
+	// the rest of its layer, out of the clips and poses around it, and
+	// takes the pointer there, not where its parent paints.
+	lifted bool
+	// live says the node has a Pose or an Opacity of its own beyond its
+	// style's (Element.Pose, live.go): it paints what its motion state
+	// shows (paintStyle).
+	live bool
+	// grp holds the states of the group around the node that it shows
+	// the group styles of (groupHover and the others), and whether it is
+	// a group or a group's dependent (groupIs, groupDep: groups.go).
+	grp uint8
 }
 
 // Flags of a node.
@@ -187,6 +204,9 @@ type nodeExt struct {
 	// fading is the layer it paints into, faded with what is inside it
 	// (group.go), while that overlaps.
 	fading *effectState
+	// scales are the scales its text and its layer rasterized at, once
+	// a transform scaled them (rasterscale.go).
+	scales *scaleWatches
 	// mask masks it and what is inside it (Element.Mask, mask.go).
 	mask masker // *maskState
 	// owner is a Show's, For's or Dynamic's, whose nodes go with it.
@@ -226,10 +246,16 @@ type nodeExt struct {
 	// a web view's page, under the node at parent.
 	onTabIn  func(back bool)
 	accessIn func(t *platform.AccessTree, parent int)
+	// focus wakes what read whether the node has the focus, shows it or
+	// holds it (Element.Focused, FocusVisible, FocusWithin) as that
+	// changes: made as a binding or a memo first reads it (readFocus).
+	focus *reactive.Signal[int]
 	// keepFocus leaves the focus where it is for a press on the node, as
 	// on a token's remove button beside the field's input, which is no
-	// stop of Tab.
-	keepFocus bool
+	// stop of Tab. keepFocusIn leaves it for a press on the node or on
+	// what is inside it (Element.KeepFocus). keepOpen leaves a menu open
+	// as the node, its item, is chosen (Element.KeepOpen).
+	keepFocus, keepFocusIn, keepOpen bool
 	// access tells assistive technology more of the node, after what the
 	// engine tells (Element.Access).
 	access func(n *platform.AccessNode)
@@ -259,6 +285,17 @@ type nodeExt struct {
 	// assistive technology reads (AccessHidden), accessDisabled tells it
 	// they are unavailable (AccessDisabled).
 	ignore, accessHidden, accessDisabled bool
+	// accessFold leaves the node itself out of what assistive technology
+	// reads, what is inside it shown in its parent's node, which takes
+	// its focus, whether it takes it, and its size of set: a table's
+	// rows, the table taking the focus as before 1.0 (accessFolder).
+	accessFold bool
+	// control marks a control of MyGo's own, a slider or a check box with
+	// its behavior, which tells assistive technology whether it is read
+	// only itself: ReadOnly given to it says nothing (toldReadOnly).
+	// pointerOnly says its presses are a gesture of the pointer alone,
+	// which assistive technology has no press of (Scrub).
+	control, pointerOnly bool
 	// lang is the language of the texts inside it (Lang).
 	lang string
 	// controls are the elements it controls, for assistive technology
@@ -268,7 +305,7 @@ type nodeExt struct {
 	inline *inlineText
 	// childExit is where the children leaving go in place of their Exit
 	// (Element.ChildExit).
-	childExit func() Style
+	childExit func() cstyle
 	// noTab says Tab passes over the node, which takes the focus
 	// otherwise (TabStop(false)); group is how its arrows move the focus
 	// among the elements inside it, which are one stop of Tab
@@ -288,13 +325,16 @@ type nodeExt struct {
 	theme *Theme
 	// zmode says its children painted in z order last (zorder.go).
 	zmode bool
+	// baseline says the node's baseline is its parent's, whatever its
+	// parent aligns by: a check box's label, beside its box.
+	baseline bool
 }
 
 // propsTeller is what an element tells assistive technology of what the
 // app gave it (accessProps), and the cursor that shows over it for it.
 type propsTeller interface {
 	describe(n *platform.AccessNode)
-	cursor() style.Cursor
+	cursor() style.CursorShape
 }
 
 // textCache is what a text node shaped.
@@ -320,10 +360,12 @@ func (e *engine) alloc(k kind) nodeID {
 		e.tcache = append(e.tcache, textCache{})
 		e.ext = append(e.ext, nil)
 		e.clips = append(e.clips, Rect{})
+		e.inks = append(e.inks, inkCache{})
 		id = nodeID(len(e.nodes) - 1)
 	}
 	gen := e.nodes[id].gen + 1
 	e.nodes[id] = node{gen: gen, kind: k, dirty: dirtyLayout | dirtyPaint | dirtyText}
+	e.inks[id] = inkCache{}
 	e.stats.Made++
 	return id
 }
@@ -353,6 +395,10 @@ func (e *engine) insert(parent, id, before nodeID) {
 	if e.inline != nil {
 		e.inline.moved(parent)
 	}
+	if e.groups != nil {
+		// What moved may be in another group now.
+		e.groups.moved(e, id)
+	}
 	// Up: the parent lays out again, and paints, and every ancestor paints.
 	e.mark(parent, dirtyLayout|dirtyPaint|dirtyAccess)
 	e.mark(id, e.n(id).dirty)
@@ -381,6 +427,28 @@ func (e *engine) link(parent, id, before nodeID) {
 			p.first = id
 		}
 		b.prev = id
+	}
+	if (n.state|p.state)&stateDisabled != 0 {
+		// Into a disabled element or out of one.
+		e.inheritDisabled(id)
+	}
+}
+
+// inheritDisabled gives id the disabled state while it or an element it
+// is inside is disabled, as what is inside it: their Disabled styles
+// apply, and they show no hover or press, as before 1.0 (IsDisabled).
+func (e *engine) inheritDisabled(id nodeID) {
+	n := e.n(id)
+	on := n.flags&flagDisabled != 0 || n.parent != 0 && e.n(n.parent).state&stateDisabled != 0
+	if on == (n.state&stateDisabled != 0) {
+		return
+	}
+	if on {
+		e.setState(id, stateHover|statePressed, false)
+	}
+	e.setState(id, stateDisabled, on)
+	for c := n.first; c != 0; c = e.n(c).next {
+		e.inheritDisabled(c)
 	}
 }
 
@@ -436,6 +504,9 @@ func (e *engine) retire(id nodeID) {
 		// Retired already: once in the list of those to free.
 		return
 	}
+	if d, ok := e.gesture.(*dragger); ok && d.keep(id) {
+		return
+	}
 	for c := e.n(id).first; c != 0; {
 		// The next sibling first: the cleanups retire runs may take c
 		// out of id, which leaves it none.
@@ -445,6 +516,9 @@ func (e *engine) retire(id nodeID) {
 	}
 	n := e.n(id)
 	n.flags |= flagRemoved
+	if e.groups != nil {
+		e.groups.retired(e, id)
+	}
 	if x := e.ext[id]; x != nil {
 		if x.owner != nil {
 			x.owner.Dispose()
@@ -457,6 +531,18 @@ func (e *engine) retire(id nodeID) {
 		// What follows the focus hears it went nowhere in the next frame
 		// (focusGone), not as what holds it is being taken apart.
 		e.focused, e.focusLost = 0, true
+		if e.wakeFocus != nil {
+			// What read where the focus is hears it went: here, where what
+			// held it may be cut off already from what is around it, all
+			// of them, which is rare.
+			e.handle(func() {
+				for f, x := range e.ext {
+					if x != nil && x.focus != nil && e.n(nodeID(f)).flags&flagRemoved == 0 {
+						x.focus.Notify()
+					}
+				}
+			})
+		}
 		e.mark(e.root, dirtyAccess)
 		e.wake()
 	}
@@ -467,6 +553,9 @@ func (e *engine) retire(id nodeID) {
 	}
 	if e.pressed == id {
 		e.pressed = 0
+	}
+	if e.spaceHeld == id {
+		e.spaceHeld = 0
 	}
 	if e.under == id {
 		e.under = 0
@@ -506,8 +595,9 @@ func (e *engine) mark(id nodeID, bits uint32) {
 		return
 	}
 	if bits&dirtyAccess != 0 {
-		// What assistive technology reads is the window's tree, made
-		// anew whole: the engine notes it, and no node keeps it.
+		// What assistive technology reads is the window's tree, which
+		// the engine makes again and compares with the one it told
+		// (tellAccess): it notes it, and no node keeps it.
 		bits &^= dirtyAccess
 		e.accessDirty = true
 		if bits == 0 {
@@ -583,6 +673,10 @@ func (e *engine) setStyle(id nodeID, s uint32) {
 		return
 	}
 	n.style = s
+	if e.groups != nil {
+		// It joins its group's dependents, or leaves them.
+		e.groups.restyled(e, id)
+	}
 	e.restyle(id)
 }
 
@@ -598,20 +692,24 @@ func (e *engine) restyle(id nodeID) {
 		// Leaving: it goes to its Exit whatever its states.
 		return
 	}
-	states := n.state
+	states := n.states()
 	if inspectorBuilt && e.insp != nil {
-		states |= e.insp.forced(id)
+		states |= uint16(e.insp.forced(id))
 	}
 	r := e.styles.resolve(n.style, states, e.styles.logical && e.rtlAt(id))
-	if states&stateDisabled != 0 {
+	if states&uint16(stateDisabled) != 0 {
 		if x := e.ext[id]; x != nil && x.undimmed {
 			r = e.undim(id, r, states)
+		} else if n.flags&flagDisabled != 0 {
+			r = e.dimDisabled(id, r)
 		}
 	}
 	if r == n.rstyle {
 		return
 	}
-	a, b := e.styles.get(n.rstyle), e.styles.get(r)
+	e.stats.Restyled++
+	was := n.rstyle
+	a, b := e.styles.get(was), e.styles.get(r)
 	n.rstyle = r
 	// A cursor of its own shows over it, over its parent's: the pointer
 	// finds it.
@@ -627,26 +725,38 @@ func (e *engine) restyle(id nodeID) {
 		// What its transition animates paints from what it showed.
 		e.motion.restyled(e, id, a, b)
 	}
+	if n.live && n.flags&flagMoving == 0 {
+		// Its own Pose and Opacity go over its new style.
+		e.relive(e, id, b)
+	}
 	if b.ZIndex != 0 || b.Position == style.Sticky {
 		e.noteOrder(id, b)
 	}
-	if b.Pose != (style.Pose{}) {
+	if b.posed() {
 		n.flags |= flagPosed
-		if a.Pose != b.Pose {
+		if a.Pose != b.Pose || a.Transforms != b.Transforms {
 			// Posed, it may reach out of its ancestors' boxes, as laid
 			// out last: hit testing looks for it there.
 			e.overflowUp(id)
 		}
-	} else if x := e.ext[id]; x == nil || x.motion == nil || x.motion.drag == nil {
+	} else if x := e.ext[id]; x == nil || x.motion == nil || x.motion.drag == nil && (x.motion.live == nil || !x.motion.live.posed) {
 		n.flags &^= flagPosed
+	}
+	if b.Invisible && !a.Invisible && e.focused != 0 && e.within(e.focused, id) {
+		// Invisible, it takes the focus no more, as Hidden.
+		e.setFocus(0, false)
 	}
 	if a.Cursor != b.Cursor && n.state&stateHover != 0 {
 		// The pointer shows the cursor it set, or no more: as a drag
 		// grabs, under the pointer that does not move.
 		e.updateCursor()
 	}
-	d := styleDiff(a, b)
-	if a.Opacity != b.Opacity || a.Pose != b.Pose {
+	d := e.styles.diff(was, r)
+	if a.ZIndex != b.ZIndex {
+		// What paints over the web views changed: they look again.
+		e.moved++
+	}
+	if reposes(a, b) {
 		// What is inside it paints faded or posed anew, and what follows
 		// boxes, as web views, looks again.
 		e.moved++
@@ -672,6 +782,13 @@ func (e *engine) restyle(id nodeID) {
 		d = d&^dirtyPaint | dirtyRedraw
 	}
 	e.mark(id, d)
+}
+
+// reposes reports whether a change of style from a to b changes the
+// pose or the opacity the element and what is inside it paint with
+// (repose), which lays nothing out.
+func reposes(a, b *cstyle) bool {
+	return a.Opacity != b.Opacity || a.Pose != b.Pose || a.Transforms != b.Transforms
 }
 
 // repose has id paint anew, with what is inside it, as its pose or its
@@ -730,11 +847,16 @@ func (e *engine) setState(id nodeID, states uint8, on bool) {
 	if s == n.state {
 		return
 	}
+	was := n.state
 	n.state = s
 	if states&(stateHover|statePressed) != 0 {
 		e.statesRead(id, states)
 	}
 	e.restyle(id)
+	if e.groups != nil {
+		// A group's dependents follow its states.
+		e.groups.changed(e, id, was, s)
+	}
 	if x := e.ext[id]; x != nil && x.onPress != nil && states&statePressed != 0 {
 		down := on
 		e.handle(func() { x.onPress(down) })
@@ -742,7 +864,7 @@ func (e *engine) setState(id nodeID, states uint8, on bool) {
 }
 
 // style returns the resolved style of id.
-func (e *engine) style(id nodeID) *Style { return e.styles.get(e.n(id).rstyle) }
+func (e *engine) style(id nodeID) *cstyle { return e.styles.get(e.n(id).rstyle) }
 
 // visible reports whether id and its ancestors are not hidden.
 func (e *engine) shown(id nodeID) bool {

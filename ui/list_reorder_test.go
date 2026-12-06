@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/style"
 )
 
 // reorderTester shows a list of the letters a to f, reordered by
@@ -123,7 +125,7 @@ func TestListReorderGlides(t *testing.T) {
 	// Scrolling glides nothing.
 	tt.Resize(300, 60)
 	tt.Scroll(Point{100, 30}, 0, 30)
-	if tt.e.moving != nil {
+	if len(tt.e.moving) > 0 {
 		t.Errorf("%d nodes glide as the list scrolls", len(tt.e.moving))
 	}
 }
@@ -136,7 +138,7 @@ func TestListReorderScrolls(t *testing.T) {
 	var moves [][]int
 	tt := NewTester(func() {
 		List(items, func(s string) string { return s }, func(s string, r ListRow) { Text(s) }).
-			RowHeight(30).Style(Style{Height: 200, Grow: 0}).
+			RowHeight(30).Style(style.Height(200)).
 			Reorder(func(rows []int, to int) { moves = append(moves, append(slices.Clone(rows), to)) })
 	}, 300, 400)
 	r := textBox(tt, "Row 1")

@@ -26,10 +26,10 @@ func TestImageShowsBitmapAndSVG(t *testing.T) {
 	}
 	b := NewBitmap(bm)
 	tt := NewTester(func() {
-		Row().Style(Style{Align: style.Start}).Children(func() {
-			Image(b).Label("bitmap").Style(Style{Width: 40, Height: 40})
+		Row().Style(style.Align(style.Start)).Children(func() {
+			Image(b).Label("bitmap").Style(style.Width(40), style.Height(40))
 			Image(testSVG).Label("svg")
-			Row().Style(Style{TextColor: style.RGB(0, 0, 255), FontSize: 20}).Children(func() {
+			Row().Style(style.TextColor(style.RGB(0, 0, 255)), style.FontSize(20)).Children(func() {
 				Icon(testSVG).Label("icon")
 			})
 		})
@@ -59,7 +59,7 @@ func TestSVGWithDark(t *testing.T) {
 <rect width="20" height="20"/></svg>`))
 	light, dark := color.RGBA{255, 255, 255, 255}, color.RGBA{0x0d, 0x11, 0x17, 255}
 	tt := NewTester(func() {
-		Row().Style(Style{Align: style.Start}).Children(func() {
+		Row().Style(style.Align(style.Start)).Children(func() {
 			Image(s).Label("theme")
 			Image(s.WithDark(false)).Label("light")
 			Image(s.WithDark(true)).Label("dark")
@@ -105,5 +105,33 @@ func TestSVGWithDarkDrawsOnce(t *testing.T) {
 	}
 	if got := len(tt.e.pictures); got != 2 {
 		t.Errorf("%d pictures drawn, want one in each scheme", got)
+	}
+}
+
+// An Image placed with insets on both sides of an axis fills between
+// them, as a box of auto size does, its picture's size giving way; with
+// a size of the app's, or an inset on one side, it keeps it.
+func TestImageStretchesBetweenInsets(t *testing.T) {
+	b := NewBitmap(image.NewRGBA(image.Rect(0, 0, 10, 20)))
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(100)).Children(func() {
+			Image(b).Label("all").Style(style.Position(style.Absolute), style.Top(0), style.Right(10), style.Bottom(0), style.Left(10))
+			Image(b).Label("across").Style(style.Position(style.Absolute), style.Top(5), style.InsetStart(0), style.InsetEnd(0))
+			Image(b).Label("sized").Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0), style.Width(30))
+			Image(b).Label("corner").Style(style.Position(style.Absolute), style.Top(0), style.Left(0))
+		})
+	}, 300, 200)
+	for _, c := range []struct {
+		label string
+		want  Rect
+	}{
+		{"all", Rect{10, 0, 180, 100}},
+		{"across", Rect{0, 5, 200, 20}},
+		{"sized", Rect{0, 0, 30, 100}},
+		{"corner", Rect{0, 0, 10, 20}},
+	} {
+		if r, ok := tt.Find(c.label); !ok || r != c.want {
+			t.Errorf("%s: %v, want %v", c.label, r, c.want)
+		}
 	}
 }

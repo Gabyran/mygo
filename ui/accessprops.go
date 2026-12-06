@@ -5,6 +5,7 @@ import (
 	"log"
 	"reflect"
 	"runtime"
+	"slices"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -23,15 +24,15 @@ import (
 //
 //	hovered := ui.NewSignal(false)
 //	ui.Row().OnHover(hovered.Set).Children(func() {
-//		ui.Text(item.Title).Style(ui.Style{Grow: 1})
+//		ui.Text(item.Title).Style(s.Grow(1))
 //		ui.Button("Delete").OnClick(remove).
 //			IgnoreInput(func() bool { return !hovered.Get() }).
-//			Style(func() ui.Style {
+//			Style(s.Dynamic(func() s.Attr {
 //				if hovered.Get() {
-//					return ui.Style{}
+//					return s.Attr{}
 //				}
-//				return ui.Style{Opacity: s.Frac(0)}
-//			})
+//				return s.Opacity(0)
+//			}))
 //	})
 //
 // Unlike HTML's inert, it leaves them to assistive technology:
@@ -170,6 +171,13 @@ func (e *engine) inert(id nodeID) bool {
 	return false
 }
 
+// inertRoot reports whether id is an element in sight that is going, as
+// a page a Router leaves (engine.inertRoots): it takes no input, and
+// assistive technology neither reads it nor names anything by it.
+func (e *engine) inertRoot(id nodeID) bool {
+	return len(e.inertRoots) > 0 && slices.Contains(e.inertRoots, id)
+}
+
 // unread reports whether id is hidden from assistive technology
 // (AccessHidden), or unavailable to it (AccessDisabled).
 func (e *engine) unread(id nodeID) (hidden, disabled bool) {
@@ -195,7 +203,7 @@ func presentational(r platform.AccessRole) bool {
 		platform.RolePopUpButton, platform.RoleTab, platform.RoleMenuButton, platform.RoleToggleButton,
 		platform.RoleDisclosure, platform.RoleMeter, platform.RoleStepper, platform.RoleColorWell,
 		platform.RoleMenuItem, platform.RoleMenuItemCheckBox, platform.RoleMenuItemRadio, platform.RoleSeparator,
-		platform.RoleText:
+		platform.RoleText, platform.RoleTreeItem:
 		return true
 	}
 	return false
@@ -210,7 +218,7 @@ func (e *engine) innerText(id nodeID) string {
 	var walk func(nodeID)
 	walk = func(id nodeID) {
 		n := e.n(id)
-		if n.flags&(flagHidden|flagExiting) != 0 {
+		if n.flags&(flagHidden|flagExiting) != 0 || e.inertRoot(id) {
 			return
 		}
 		x := e.ext[id]
@@ -277,8 +285,11 @@ func (e *engine) siblingKeyed(id nodeID, k any) bool {
 	var walk func(nodeID)
 	walk = func(c nodeID) {
 		for ; c != 0 && !found; c = e.n(c).next {
-			if c == id || e.n(c).flags&flagRemoved != 0 {
+			if c == id || e.n(c).flags&(flagRemoved|flagExiting) != 0 {
 				continue
+			}
+			if e.replacing != 0 && e.n(c).parent == e.replacing && c != e.building {
+				continue // what a Dynamic making its elements anew replaces
 			}
 			if x := e.ext[c]; x != nil && sameKey(x.key, k) {
 				found = true
@@ -314,8 +325,10 @@ func (c *Context) Announce(text string) {
 }
 
 // AccessSelected tells assistive technology that the element is selected
-// while v is true, and selectable, as ARIA's aria-selected: an option of
-// a list box, a tab, a row or a cell that shows its choice its own way.
+// while v is true, as ARIA's aria-selected: an option of a list box, a
+// tab, an item of a tree, a row or a cell that shows its choice its own
+// way; an option, a row or a cell is then chosen among others
+// (selectable).
 // On an option (RoleOption) it says which is selected in place of
 // Checked, as the option highlighted in a select's open list, which
 // screen readers read as selected while the one chosen stays checked
@@ -333,6 +346,28 @@ func (el Element) AccessSelected[V BoolValue](v V) Element {
 			x.states = x.states&^platform.AccessSelected | platform.AccessSelectable
 			if on {
 				x.states |= platform.AccessSelected
+			}
+			e.mark(id, dirtyAccess)
+		})
+	}
+	return el
+}
+
+// AccessMixed tells assistive technology that the element, a check box
+// or a toggle, is partly on while v is true, as ARIA's aria-checked or
+// aria-pressed "mixed": a box of a group whose boxes differ, drawn its own
+// way. CheckboxStateBase says it of CheckMixed.
+func (el Element) AccessMixed[V BoolValue](v V) Element {
+	if id := el.node(); id != 0 {
+		e := el.c.e
+		bindBool(v, func(on bool) {
+			if el.node() == 0 {
+				return
+			}
+			x := e.x(id)
+			x.states &^= platform.AccessMixed
+			if on {
+				x.states |= platform.AccessMixed
 			}
 			e.mark(id, dirtyAccess)
 		})
@@ -368,14 +403,17 @@ func (el Element) ActiveDescendant(child Element) Element {
 // of size, counting from 1, as ARIA's aria-posinset and aria-setsize: an
 // option or a row of a list that makes only those in view, which screen
 // readers read as "12 of 50". size -1 says the set's size is not known.
-// The options of a list box, the items of a menu and the tabs of a tab
-// list without one are counted among their siblings of the kind, as
-// browsers do.
+// Either at 0, or less (size less than -1), is not given. The options of
+// a list box, the items of a menu and the tabs of a tab list without one
+// are counted among their siblings of the kind, as browsers do. It wins
+// over the place a Tree, a GridView or a base gives its items, which
+// counts those it makes, as for a combobox showing the first 50 of 1,000
+// results.
 func (el Element) PositionInSet(pos, size int) Element {
-	if id := el.node(); id != 0 {
-		x := el.c.e.x(id)
-		x.posInSet, x.setSize = pos, size
-		el.c.e.mark(id, dirtyAccess)
+	if size < -1 {
+		size = 0
 	}
-	return el
+	return el.prop(func(a *accessProps) {
+		a.place, a.has = [2]int{max(pos, 0), size}, a.has|propPlace
+	})
 }

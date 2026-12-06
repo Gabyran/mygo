@@ -4,28 +4,28 @@
 
 Motion in MyGo lives below the view. Instead of reading animated numbers
 in Go every frame, you describe target styles — through interactive states,
-signal bindings, or `Enter` and `Exit` — and attach a `*ui.Transition` to
-`ui.Style.Transition`. While a transition runs, the engine steps its
+signal bindings, or `Enter` and `Exit` — and give a `*ui.Transition` with
+`ui.Animate`. While a transition runs, the engine steps its
 retained tracks and repaints (laying out only when `Size` animates),
 without running bindings or components. Apps that use no `Transition` or
 `ContentTransition` link none of the motion engine.
 
 ```go
-var card = ui.Style{
-	Width:      140,
-	Height:     80,
-	Radius:     12,
-	Background: s.Palette.Surface,
-	Hover:      &ui.Style{Background: s.Palette.SurfaceHover, Pose: s.Pose{Y: -4, Scale: 1.02}},
-	Transition: &ui.Transition{Animation: ui.Snappy},
-}
+var card = s.Of(
+	s.Width(140),
+	s.Height(80),
+	s.Radius(12),
+	s.Background(s.Palette.Surface),
+	s.Hover(s.Background(s.Palette.SurfaceHover), s.Y(-4), s.Scale(1.02)),
+	ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+)
 
 ui.Box().Style(card).OnClick(open)
 ```
 
 ## Transitions
 
-`Style.Transition` takes a `*ui.Transition`:
+`ui.Animate` takes a `*ui.Transition`:
 
 ```go
 type Transition struct {
@@ -36,9 +36,9 @@ type Transition struct {
 }
 ```
 
-When an element's resolved style changes — from a state (`Hover`,
-`Pressed`, `Focused`, `Disabled`, `Checked`), a dynamic `Style` binding,
-or a theme switch — `Transition` animates the changed properties from
+When an element's resolved style changes — from a state (`s.Hover`,
+`s.Pressed`, `s.Focused`, `s.Disabled`, `s.Checked`), an attribute that
+changes, or a theme switch — `Transition` animates the changed properties from
 what the element currently shows to the new target:
 
 - With none of the property flags set, `Transition` animates every
@@ -46,7 +46,7 @@ what the element currently shows to the new target:
   `Opacity`, `Radius` (`Radius` and each of `Corners`), `Shadow` (`Shadow`
   and `Shadows`, shadow by shadow, a missing one coming from or going to
   transparent), `ClipInset` and `Pose`.
-- `ClipInset: true` animates `Style.ClipInset` as a wipe revealing the
+- `ClipInset: true` animates `s.ClipInset` as a wipe revealing the
   element: between insets both in DIPs or both in percent, or to or from
   none.
 - Setting one or more flags restricts the transition to those properties.
@@ -82,12 +82,22 @@ stiff := ui.Animation{Spring: ui.SpringOptions{Stiffness: 400, Damping: 30}}
 fade := ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseInOut}
 ```
 
+A spring's `Duration` is its **period**, as SwiftUI's `duration`: the time
+one swing of the spring would take undamped, not the time it takes to
+come to rest. A spring of `Bounce` 0 covers 95% of its way in about three
+quarters of `Duration` and 99% in about `Duration`, then creeps the rest,
+resting after about one and a half times `Duration` (`SettleTime()` tells
+when). So a spring of 300 ms is quicker than a 300 ms curve easing in
+and out, which is halfway there at 150 ms; pick a spring's `Duration` by
+how it looks, not from a curve's.
+
 `SpringOptions.Progress(t)` and `SpringOptions.SettleTime()` evaluate a
 spring directly (for example, when driving frame-by-frame video renders).
 
 ## Poses
 
-`s.Pose` (`ui.Style.Pose`) moves, scales and rotates an element after
+`s.Pose` (and its parts `s.X`, `s.Scale`, `s.Rotate`, …) moves, scales
+and rotates an element after
 layout: siblings stay where layout placed them, and hit testing follows
 the posed element.
 
@@ -100,32 +110,33 @@ the posed element.
   (center when unset).
 - `ScaleX`, `ScaleY`, `SkewX`, `SkewY`: one axis's scale and slants.
 - `RotateX`, `RotateY`, `Z`, `Perspective`: turns and moves in 3D (see
-  [Transforms](transforms.md)), with `Style.BackfaceHidden` for the two
+  [Transforms](transforms.md)), with `s.BackfaceHidden` for the two
   faces of a card turning over.
 
-Use `s.Pose{Scale: 1}` to clear a pose when merging styles with `With`.
+A later attribute wins: `s.Pose(s.Transform{})` takes away a pose set
+before it.
 
 ```go
 open := ui.NewSignal(false)
-slide := ui.Style{
-	Width:      120,
-	Height:     80,
-	Radius:     12,
-	Background: s.Palette.Accent,
-	Transition: &ui.Transition{Animation: ui.Snappy, Pose: true},
-}
+slide := s.Of(
+	s.Width(120),
+	s.Height(80),
+	s.Radius(12),
+	s.Background(s.Palette.Accent),
+	ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true}),
+)
 
-ui.Box().Style(func() ui.Style {
+ui.Box().Style(s.Dynamic(func() s.Attr {
 	if open.Get() {
-		return slide.With(ui.Style{Pose: s.Pose{X: 200}})
+		return s.Of(slide, s.X(200))
 	}
 	return slide
-}).OnClick(func() { open.Set(!open.Peek()) })
+})).OnClick(func() { open.Set(!open.Peek()) })
 ```
 
 ## Entering and leaving
 
-`Style.Enter` and `Style.Exit` animate elements appearing and disappearing
+`s.Enter` and `s.Exit` animate elements appearing and disappearing
 in `Show`, `For`, `Dynamic` and overlays (`Popover`, `Dialog`):
 
 - **`Enter`** is merged over the element's style as its starting state
@@ -134,29 +145,35 @@ in `Show`, `For`, `Dynamic` and overlays (`Popover`, `Dialog`):
 - **`Exit`** is the target style when the element is removed. While
   exiting, the element stays painted in place — taking no layout room,
   pointer input, keyboard focus or accessibility — until its tracks reach
-  the `Exit` style, when it is removed.
+  the `Exit` style, when it is removed. Its siblings take its room in the
+  frame it starts leaving (gliding there if their `Transition` animates
+  `Position`); `s.Collapse` in its `Exit` gives the room back over the
+  animation instead. An element without an `Exit` and a `Transition` goes
+  at once.
 - On `ui.Dialog`, giving the panel `Transition`, `Enter` and `Exit`
   automatically fades the backdrop in and out alongside it.
-- `Style.Collapse` in an `Enter` or `Exit` grows the element in and
+- `s.Collapse` in an `Enter` or `Exit` grows the element in and
   collapses it out along its parent's direction, moving its siblings;
-  `Style.Blur` crosses through a blur.
+  `s.Blur` crosses through a blur.
 - `Transition.ExitDuration`, `ExitEase` and `ExitDelay` time the way out
   apart from the way in; `AfterExits` holds an element appearing while
   its siblings leave until they are gone; `Element.ChildExit` sends the
   children leaving to a style chosen as they go, as a wizard's page
-  going the way of the step that sent it away.
+  going the way of the step that sent it away. It applies only to
+  children that have an `Exit` of their own (and a `Transition`): one
+  without goes at once.
 - A row of a `For` whose key comes back while it leaves comes back from
   where it shows.
 
 ```go
-var toastCard = ui.Style{
-	Padding:    s.Pad(10, 14),
-	Radius:     8,
-	Background: s.Palette.Surface,
-	Transition: &ui.Transition{Animation: ui.Snappy},
-	Enter:      &ui.Style{Opacity: s.Frac(0), Pose: s.Pose{Y: 8, Scale: 0.96}},
-	Exit:       &ui.Style{Opacity: s.Frac(0), Pose: s.Pose{Y: -6}},
-}
+var toastCard = s.Of(
+	s.Padding(10, 14),
+	s.Radius(8),
+	s.Background(s.Palette.Surface),
+	ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+	s.Enter(s.Opacity(0), s.Y(8), s.Scale(0.96)),
+	s.Exit(s.Opacity(0), s.Y(-6)),
+)
 
 ui.Show(visible, func() {
 	ui.Box().Style(toastCard).Children(func() { ui.Text("Saved") })
@@ -178,7 +195,7 @@ own for the identity:
 ```go
 type photoID int
 
-var thumb = ui.Style{Transition: &ui.Transition{Animation: ui.Smooth, Match: photoID(p.ID)}}
+var thumb = ui.Animate(&ui.Transition{Animation: ui.Smooth, Match: photoID(p.ID)})
 ```
 
 ## Gestures
@@ -201,10 +218,29 @@ ui.Box().Style(sheet).Draggable(offset, ui.DraggableOptions{
 ```
 
 `OnDragEnd` gets the pointer's velocity as it lets go, and `Dragging`
-follows whether it drags. `ui.Project(value, velocity)` returns where a
-throw comes to rest and `ui.Rubberband(value, lo, hi, size)` holds a
-value as iOS holds content pulled past its edges, for gestures of your
-own.
+follows whether it drags. The offset is where the element goes; `Shown`,
+a `*ui.Signal[ui.Point]`, follows where it shows, under the pointer and
+then frame by frame as it glides to rest, as Framer Motion's `x` and `y`
+motion values, and `OnSettle` runs as it comes to rest there, as
+`onDragTransitionEnd`. A cover flow flung through its covers needs no
+`OnPointer` of its own:
+
+```go
+at, shown := ui.NewSignal(ui.Point{}), ui.NewSignal(ui.Point{})
+ui.Row().Style(coverRow).Draggable(at, ui.DraggableOptions{
+	Axis:     s.Horizontal,
+	Bounds:   &ui.Rect{X: -float32(len(covers)-1) * coverW, W: float32(len(covers)-1) * coverW},
+	Snap:     func(p ui.Point) ui.Point { return ui.Point{X: float32(math.Round(float64(p.X/coverW))) * coverW} },
+	Shown:    shown,                                       // the covers turn by it as it glides
+	OnSettle: func(p ui.Point) { app.current.Set(int(-p.X / coverW)) },
+})
+```
+
+Each frame of the glide runs only the bindings that read `Shown`; a
+press catches the element on the way, and `OnSettle` waits for it to
+rest. `ui.Project(value, velocity)` returns where a throw comes to rest
+and `ui.Rubberband(value, lo, hi, size)` holds a value as iOS holds
+content pulled past its edges, for gestures of your own.
 
 ## In view and scrolling
 
@@ -227,7 +263,7 @@ while unchanged characters stay still:
 
 ```go
 ui.Textf("%d", count).
-	Style(ui.Style{FontSize: 32, FontWeight: s.Bold}).
+	Style(s.FontSize(32), s.FontWeight(s.Bold)).
 	ContentTransition(ui.ContentTransition{Numeric: true, Animation: ui.Snappy})
 ```
 
@@ -244,7 +280,7 @@ box flies from that one's:
 ```go
 type heading struct{}
 
-title := ui.Style{FontSize: 13, Transition: &ui.Transition{Animation: ui.Snappy, Match: heading{}}}
+title := s.Of(s.FontSize(13), ui.Animate(&ui.Transition{Animation: ui.Snappy, Match: heading{}}))
 ui.Text(item.Name).Style(title).ContentTransition(ui.ContentTransition{Morph: true, Animation: ui.Snappy})
 ```
 
@@ -276,13 +312,15 @@ pose a drag hands on to a spring, use an animated value: a `*ui.Animated`
 moves to its targets on the window's frames, and whatever reads it with
 `Get` (a style binding, `ui.Text`, a memo) follows it frame by frame.
 Each frame runs only the bindings that read it, and the window asks for
-frames only while one moves:
+frames only while one moves. To move or fade an element with it, bind
+it to the element's pose or opacity instead (see
+[Poses and opacity at paint](#poses-and-opacity-at-paint)):
 
 ```go
 x := ui.NewAnimated(0, ui.Snappy)
-ui.Box().Style(func() ui.Style {
-	return ui.Style{Width: 40, Height: 40, Background: s.Palette.Accent, Pose: s.Pose{X: x.Get()}}
-})
+ui.Box().Style(s.Dynamic(func() s.Attr {
+	return s.Of(s.Width(40), s.Height(40), s.Background(s.Palette.Accent), s.X(x.Get()))
+}))
 ui.Button("Move").OnClick(func() { x.Set(200) })
 ```
 
@@ -322,6 +360,41 @@ An animated value belongs to the window whose view, handler or effect
 makes it. It stops for good when the component, branch or row that made
 it goes.
 
+### Poses and opacity at paint
+
+An attribute given a function reading an animated value runs a binding
+each frame, and the engine merges, interns and compares the style, though
+only a pose or an opacity changed. For those two, give the element the
+value itself: `ui.LivePose` and `ui.LiveOpacity` apply it at paint, with
+no binding, no style and no layout. Hit testing and assistive technology
+find the element where it shows, partial redraws damage only where it
+was and where it goes, and Reduce Motion applies as it does to the value:
+
+```go
+x := ui.NewAnimated(0, ui.Snappy)
+fade := ui.NewAnimated(1, ui.Animation{Duration: 200 * time.Millisecond, NonMotion: true})
+ui.Box().Style(card).Style(ui.LivePose(ui.AnimatedPose{X: x})).Style(ui.LiveOpacity(fade))
+ui.Button("Move").OnClick(func() { x.Set(200); fade.Set(0.5) })
+```
+
+- `ui.LivePose` takes a `ui.AnimatedPose` of animated values (`X`, `Y`,
+  `Scale`, `Rotate`; a nil part moves nothing), which move the element
+  without running a binding. It also takes an `s.Transform`, or a
+  function, signal or memo giving one, which runs a small binding that
+  sets only the pose, for poses computed from several values:
+  `ui.LivePose(func() s.Transform { return s.Transform{X: x.Get(), Rotate: 90 * k.Get()} })`.
+- `ui.LiveOpacity` takes an animated value, a number, or a function,
+  signal or memo of a `float32`.
+- Give each once per element, out of states and `s.When`.
+- They go over the style's pose and opacity, so that a `Transition`,
+  `Enter` or `Exit` of the style still plays: translations and angles
+  add, scales and opacities multiply, and an origin or a perspective
+  given replaces the style's.
+
+On an M5, 1,000 boxes each moved by its own animated value take about
+0.23 ms a frame this way, and about 0.27 ms through an attribute given a
+function each (`BenchmarkLivePose1000`, `BenchmarkAttrPose1000` in `ui`).
+
 ### Keyframes and loops
 
 `ui.Keyframes(frames, options...)` plays a sequence of `ui.Keyframe`s
@@ -357,9 +430,9 @@ fade := tl.Tween(ui.Tween{From: 0, To: 1, Duration: 200 * time.Millisecond}, ui.
 tl.Label("settled")
 y := tl.Tween(ui.Tween{From: 0, To: -20, Duration: 300 * time.Millisecond}, ui.AtLabel("settled", 0))
 
-ui.Box().Style(func() ui.Style {
-	return ui.Style{Opacity: s.Frac(fade.Get()), Pose: s.Pose{X: x.Get(), Y: y.Get()}}
-})
+ui.Box().Style(s.Dynamic(func() s.Attr {
+	return s.Of(s.Opacity(fade.Get()), s.Translate(x.Get(), y.Get()))
+}))
 ```
 
 - Placements: a tween starts after the one before it by default.
@@ -416,7 +489,7 @@ spin := ui.OnFrame(func(f ui.Frame) bool {
 	dial.Repaint()
 	return true
 })
-dial = ui.Box().Style(ui.Style{Width: 80, Height: 80}).Draw(func(p *ui.Painter, r ui.Rect) {
+dial = ui.Box().Style(s.Width(80), s.Height(80)).Draw(func(p *ui.Painter, r ui.Rect) {
 	// paint at angle
 })
 ui.Button("Stop").OnClick(spin.Stop)

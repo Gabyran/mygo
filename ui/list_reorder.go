@@ -172,6 +172,12 @@ func (d *rowDrag) dragMove(p Point) {
 	d.speed = 0
 	if dr := e.madeDrops(); dr != nil && dr.valueOver == d.list {
 		r := e.absRect(d.list)
+		if b := e.ext[d.list].bars; b != nil {
+			// The edges are those of the part not under the bars the
+			// scroll bars keep clear of (ScrollbarInsets).
+			r.Y += b.inset.Top
+			r.H -= b.inset.Top + b.inset.Bottom
+		}
 		switch {
 		case p.Y < r.Y+reorderEdge:
 			d.speed = -reorderSpeed * min((r.Y+reorderEdge-p.Y)/reorderEdge, 1)
@@ -196,6 +202,15 @@ func (d *rowDrag) step() {
 	d.stop = d.e.schedule(16*time.Millisecond, d.step)
 }
 
+// keeps keeps the list the rows' target off it, above or below it or over
+// a bar covering its end, while the pointer is between its sides.
+func (d *rowDrag) keeps(p Point) nodeID {
+	if r := d.e.absRect(d.list); p.X >= r.X && p.X < r.X+r.W {
+		return d.list
+	}
+	return 0
+}
+
 // scrollsItself says the list scrolls itself as the rows near its edges.
 func (d *rowDrag) scrollsItself(id nodeID) bool { return id == d.list }
 
@@ -205,7 +220,7 @@ func paintDragCount(p *Painter, at Point, n int, corner *Rect) {
 	if n <= 1 {
 		return
 	}
-	l := p.ShapeText(strconv.Itoa(n), Style{FontSize: 11, FontWeight: style.Semibold}, 0)
+	l := p.ShapeText(strconv.Itoa(n), style.Of(style.FontSize(11), style.FontWeight(style.Semibold)), 0)
 	const h = 18
 	w := max(l.Width+10, h)
 	r := Rect{at.X + 10, at.Y - h - 4, w, h}

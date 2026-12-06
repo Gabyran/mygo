@@ -1,8 +1,10 @@
 package shader_test
 
 import (
+	"bytes"
 	"fmt"
 	"image"
+	"image/png"
 	"strings"
 	"testing"
 
@@ -28,7 +30,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 `)
 	red := ui.NewBitmap(solid(2, 2, 255, 0, 0))
 	view := func() {
-		ui.Box().Style(ui.Style{Width: style.Fill, Height: style.Fill}).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 			s.Draw(p, ui.Rect{X: 10, Y: 10, W: 100, H: 40}, shader.Options{
 				Uniforms: map[string]any{"Color": []float32{0, 0, 1, 1}, "Split": 50, "Unknown": 1},
 				Images:   [4]*ui.Bitmap{red},
@@ -54,6 +56,30 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 }
 
+// TestDrawReleasedBitmap: a shader reads a bitmap whose pixels were
+// released (ReleasePixels) as it read them before.
+func TestDrawReleasedBitmap(t *testing.T) {
+	s := shader.MustCompile("package main\n\nfunc Fragment(dst vec4, pos vec2) vec4 {\n\treturn image0At(vec2(0))\n}\n")
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, solid(2, 2, 255, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	red, err := ui.DecodeBitmap(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	red.ReleasePixels()
+	tt := ui.NewTester(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+			s.Draw(p, ui.Rect{W: 40, H: 40}, shader.Options{Images: [4]*ui.Bitmap{red}})
+		})
+	}, 50, 50)
+	img := tt.Image()
+	if o := img.PixOffset(20, 20); [4]uint8(img.Pix[o:o+4]) != [4]uint8{255, 0, 0, 255} {
+		t.Errorf("a released bitmap reads %v, want red", img.Pix[o:o+4])
+	}
+}
+
 // Compile reports where a shader is wrong; Draw panics on a uniform set to
 // a value of no number.
 func TestErrors(t *testing.T) {
@@ -71,7 +97,7 @@ func TestErrors(t *testing.T) {
 		}
 	}()
 	tt := ui.NewTester(func() {
-		ui.Box().Style(ui.Style{Width: style.Fill, Height: style.Fill}).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 			s.Draw(p, r, shader.Options{Uniforms: map[string]any{"X": "1"}})
 		})
 	}, 50, 50)
@@ -105,11 +131,11 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	line.MoveTo(110, 20).LineTo(190, 20)
 	var textW float32
 	view := func() {
-		ui.Box().Style(ui.Style{Width: style.Fill, Height: style.Fill, Background: style.RGB(255, 255, 255)}).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255))).Draw(func(p *ui.Painter, r ui.Rect) {
 			s.FillPath(p, &circle, shader.Options{})
 			s.StrokePath(p, &line, 8, shader.Options{})
 			s.Text(p, 110, 50, "MMMM", 24, shader.Options{})
-			textW = p.ShapeText("MMMM", ui.Style{FontSize: 24}, 0).Width
+			textW = p.ShapeText("MMMM", style.FontSize(24), 0).Width
 		})
 	}
 	tt := ui.NewTester(view, 200, 100)
@@ -188,13 +214,13 @@ func LayerEffect(pos vec2) vec4 {
 `)
 	// A box red on its left half and green on its right.
 	halves := func(fx shader.Effect) {
-		ui.Row().Style(ui.Style{Width: style.Px(80), Height: style.Px(40)}).Effect(fx).Children(func() {
-			ui.Box().Style(ui.Style{Width: style.Px(40), Height: style.Px(40), Background: style.RGB(255, 0, 0)})
-			ui.Box().Style(ui.Style{Width: style.Px(40), Height: style.Px(40), Background: style.RGB(0, 255, 0)})
+		ui.Row().Style(style.Width(80), style.Height(40)).Effect(fx).Children(func() {
+			ui.Box().Style(style.Width(40), style.Height(40), style.Background(style.RGB(255, 0, 0)))
+			ui.Box().Style(style.Width(40), style.Height(40), style.Background(style.RGB(0, 255, 0)))
 		})
 	}
 	view := func() {
-		ui.Column().Style(ui.Style{Width: style.Fill, Height: style.Fill, Background: style.RGB(255, 255, 255), Gap: 10, Padding: style.Pad(10)}).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255)), style.Gap(10), style.Padding(10)).Children(func() {
 			halves(invert.Effect(shader.Options{}))
 			halves(shift.Effect(shader.Options{Uniforms: map[string]any{"By": 20}, MaxSampleOffset: ui.Point{X: 20}}))
 			halves(mirror.Effect(shader.Options{}))
@@ -238,8 +264,8 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 }
 `)
 	view := func() {
-		ui.Box().Style(ui.Style{Width: style.Fill, Height: style.Fill, Background: style.RGB(255, 255, 255), Padding: style.Pad(50)}).Children(func() {
-			ui.Box().Style(ui.Style{Width: style.Px(100), Height: style.Px(20), Background: style.RGB(255, 0, 0), Pose: style.Pose{Rotate: 90, Scale: 1}}).
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255)), style.Padding(50)).Children(func() {
+			ui.Box().Style(style.Width(100), style.Height(20), style.Background(style.RGB(255, 0, 0)), style.Scale(1), style.Rotate(90)).
 				Effect(invert.Effect(shader.Options{}))
 		})
 	}
@@ -281,7 +307,7 @@ func TestKinds(t *testing.T) {
 	}
 	mustPanic("Effect of a Fragment shader", func() { fill.Effect(shader.Options{}) })
 	view := func() {
-		ui.Box().Style(ui.Style{Width: style.Fill, Height: style.Fill}).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 			mustPanic("Draw of an effect's shader", func() { effect.Draw(p, r, shader.Options{}) })
 		})
 	}
@@ -314,7 +340,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	v := s.NewValues().Color(left, style.RGB(255, 0, 0)).Vec4(right, 0, 0, 1, 1).Float(split, 20).Ints(steps, 5, 5).Bool(flip, false)
 	var allocs float64
 	view := func() {
-		ui.Box().Style(ui.Style{Width: style.Fill, Height: style.Fill, Background: style.RGB(255, 255, 255)}).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255))).Draw(func(p *ui.Painter, r ui.Rect) {
 			s.Draw(p, ui.Rect{X: 0, Y: 0, W: 100, H: 20}, shader.Options{Values: v})
 			s.Draw(p, ui.Rect{X: 0, Y: 30, W: 100, H: 20}, shader.Options{Values: v, Uniforms: map[string]any{"Flip": true}})
 			allocs = testing.AllocsPerRun(50, func() { s.Draw(p, ui.Rect{X: 0, Y: 60, W: 100, H: 20}, shader.Options{Values: v}) })
@@ -380,16 +406,16 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 }
 `)
 	view := func() {
-		ui.Column().Style(ui.Style{Width: style.Fill, Height: style.Fill}).Children(func() {
-			ui.Row().Style(ui.Style{Height: style.Px(50)}).Children(func() {
-				ui.Box().Style(ui.Style{Width: style.Px(50), Height: style.Fill, Background: style.RGB(255, 0, 0)})
-				ui.Box().Style(ui.Style{Width: style.Px(50), Height: style.Fill, Background: style.RGB(0, 0, 255)}).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Row().Style(style.Height(50)).Children(func() {
+				ui.Box().Style(style.Width(50), style.Height(style.Fill), style.Background(style.RGB(255, 0, 0)))
+				ui.Box().Style(style.Width(50), style.Height(style.Fill), style.Background(style.RGB(0, 0, 255))).Draw(func(p *ui.Painter, r ui.Rect) {
 					// Over the red to the left too.
 					invert.Draw(p, ui.Rect{X: r.X - 25, Y: r.Y + 10, W: 50, H: 30}, shader.Options{})
 				})
 			})
-			ui.Box().Style(ui.Style{Height: style.Px(50), Background: style.RGB(0, 255, 0)}).Children(func() {
-				ui.Box().Style(ui.Style{Width: style.Px(40), Height: style.Px(40), Background: style.RGB(255, 255, 255)}).Effect(tint.Effect(shader.Options{BackdropBlur: 2}))
+			ui.Box().Style(style.Height(50), style.Background(style.RGB(0, 255, 0))).Children(func() {
+				ui.Box().Style(style.Width(40), style.Height(40), style.Background(style.RGB(255, 255, 255))).Effect(tint.Effect(shader.Options{BackdropBlur: 2}))
 			})
 		})
 	}
@@ -417,7 +443,7 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 		}
 	}()
 	ui.NewTester(func() {
-		ui.Box().Style(ui.Style{Width: style.Fill, Height: style.Fill}).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 			var path ui.Path
 			invert.FillPath(p, path.Circle(5, 5, 4), shader.Options{})
 		})
@@ -427,7 +453,16 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 // A uniform of an element's effect changing, set through Values and
 // Repaint, paints the effect again from the content it rendered: no
 // binding runs, nothing lays out, and the content does not render again.
+// Also when its text is the first to take the color atlas, which its
+// glyphs size as they paint: an emoji, or any glyph where text takes
+// subpixels (ClearType).
 func TestEffectUniformBudget(t *testing.T) {
+	for _, s := range []string{"content", "content \U0001F600"} {
+		t.Run(s, func(t *testing.T) { testEffectUniformBudget(t, s) })
+	}
+}
+
+func testEffectUniformBudget(t *testing.T, content string) {
 	tint := shader.MustCompile(`package main
 
 var Amount float
@@ -440,10 +475,10 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 	v := tint.NewValues().Float(amount, 1)
 	var fx ui.Element
 	tt := ui.NewTester(func() {
-		fx = ui.Column().Style(ui.Style{Width: style.Px(80), Height: style.Px(40), Background: style.RGB(255, 255, 255)}).
+		fx = ui.Column().Style(style.Width(80), style.Height(40), style.Background(style.RGB(255, 255, 255))).
 			Effect(tint.Effect(shader.Options{Values: v})).Children(func() {
-			ui.Box().Style(ui.Style{Width: style.Px(20), Height: style.Px(10), Background: style.RGB(255, 0, 0)})
-			ui.Text("content")
+			ui.Box().Style(style.Width(20), style.Height(10), style.Background(style.RGB(255, 0, 0)))
+			ui.Text(content)
 		})
 	}, 100, 60)
 	if got := tt.Image().RGBAAt(10, 5); got.R < 250 || got.G > 5 {
@@ -476,7 +511,7 @@ func TestDrawCopied(t *testing.T) {
 	label := ui.NewSignal("a")
 	tt := ui.NewTester(func() {
 		ui.Column().Children(func() {
-			ui.Box().Style(ui.Style{Width: style.Px(40), Height: style.Px(20)}).Draw(func(p *ui.Painter, r ui.Rect) {
+			ui.Box().Style(style.Width(40), style.Height(20)).Draw(func(p *ui.Painter, r ui.Rect) {
 				green.Draw(p, r, shader.Options{})
 			})
 			ui.Text(label)
@@ -514,7 +549,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 `)
 	field := ui.NewCanvas(8, 1)
 	view := func() {
-		ui.Box().Style(ui.Style{Width: style.Fill, Height: style.Fill}).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 			field.Draw(p, func(cp *ui.Painter) {
 				first.Draw(cp, ui.Rect{W: 8, H: 1}, shader.Options{})
 			})

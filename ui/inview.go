@@ -101,6 +101,12 @@ func (e *engine) inViewOf(id nodeID, o InViewOptions) bool {
 	if !n.laid || !e.shown(id) {
 		return false
 	}
+	for a := id; a != 0; a = e.n(a).parent {
+		if e.style(a).Invisible {
+			// Laid out, but showing nowhere.
+			return false
+		}
+	}
 	grow := func(r Rect) Rect {
 		m := o.Margin
 		return Rect{r.X - m.Left, r.Y - m.Top, r.W + m.Left + m.Right, r.H + m.Top + m.Bottom}
@@ -113,10 +119,11 @@ func (e *engine) inViewOf(id nodeID, o InViewOptions) bool {
 		if pn.kind == kindGroup {
 			continue
 		}
-		if st := e.style(p); st.Overflow == 0 || st.Overflow == style.Visible {
+		st := e.style(p)
+		if !st.clips() {
 			continue
 		}
-		r := e.absRect(p)
+		r := st.clipTo(e.absRect(p))
 		if x := e.ext[p]; x != nil && (x.contentH > 0 || x.contentW > 0 || x.virt != nil) {
 			r = grow(r)
 		}

@@ -13,7 +13,10 @@ import (
 // widget says of itself, for one the app draws.
 
 // AccessCurrent is the item an element is the current one of, among
-// those around it (Element.Current), as ARIA's aria-current says.
+// those around it (Element.Current), as ARIA's aria-current says. Its
+// method:
+//
+//	String() string  the value of aria-current it is, "" for CurrentNone
 type AccessCurrent = platform.AccessCurrent
 
 const (
@@ -36,7 +39,9 @@ const (
 )
 
 // Popup is the kind of popup an element opens (Element.HasPopup), as
-// ARIA's aria-haspopup says.
+// ARIA's aria-haspopup says. Its method:
+//
+//	String() string  the value of aria-haspopup it is, "" for PopupNone
 type Popup = platform.AccessPopup
 
 const (
@@ -76,6 +81,9 @@ type accessProps struct {
 	popup               Popup
 	keys                string
 	grid                [4]int
+	// place is the element's place in its set and the set's size
+	// (PositionInSet), 0 for either not given.
+	place [2]int
 }
 
 // What an accessProps gives.
@@ -92,6 +100,7 @@ const (
 	propColumnCount
 	propRowIndex
 	propColumnIndex
+	propPlace
 )
 
 func (a *accessProps) describe(n *platform.AccessNode) {
@@ -132,11 +141,20 @@ func (a *accessProps) describe(n *platform.AccessNode) {
 	if a.has&propColumnIndex != 0 {
 		n.ColIndex = a.grid[3]
 	}
+	if a.has&propPlace != 0 {
+		// Each wins over the place a widget gives its items, where given.
+		if a.place[0] != 0 {
+			n.PosInSet = a.place[0]
+		}
+		if a.place[1] != 0 {
+			n.SetSize = a.place[1]
+		}
+	}
 }
 
 // cursor returns the cursor the pointer shows over the element for what
 // it tells: CursorProgress while it is busy (Busy), else 0.
-func (a *accessProps) cursor() style.Cursor {
+func (a *accessProps) cursor() style.CursorShape {
 	if a.on&platform.AccessBusy != 0 {
 		return style.CursorProgress
 	}
@@ -256,9 +274,9 @@ func (el Element) Multiline(on bool) Element {
 // toolbar, tab list or menu of your own going up and down, which screen
 // readers then read as vertical, Horizontal for one going across. It only
 // tells it: the view lays the element out and handles its keys itself
-// (FocusGroup). A slider or a separator told neither runs across; other
-// elements have no orientation. Any other value, as Horizontal|Vertical,
-// takes it back.
+// (FocusGroup). A slider told neither runs across, a separator up and
+// down where it is taller than wide; other elements have no orientation.
+// Any other value, as Horizontal|Vertical, takes it back.
 //
 //	ui.Box().Style(track).Draw(drawTrack).Focusable().
 //		Role(ui.RoleSlider).Label("Volume").Range(0, 100, volume).

@@ -18,8 +18,8 @@ import (
 )
 
 var (
-	page = ui.Style{Width: s.Fill, Height: s.Fill, Align: s.Center, Justify: s.Center, Gap: 12}
-	big  = ui.Style{FontSize: 40, FontWeight: s.Bold}
+	page = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12))
+	big  = s.Of(s.FontSize(40), s.FontWeight(s.Bold))
 )
 
 // counter is the window's view. It runs once and makes the elements; the
@@ -80,16 +80,19 @@ last as long as the window. Nothing runs again for every frame.
   a view runs once. `ui.Show(cond, then, otherwise)` shows one branch or
   the other as `cond` changes, `ui.For(items, key, row)` makes a row per
   item and keeps rows by their keys, and `ui.Dynamic(fn)` runs plain Go
-  again when what it read changes.
-- **Looks are one value.** `ui.Style` holds every visual field; their
-  values are in package `style`, imported as `s`: `ui.Style{Width: s.Fill,
-  Padding: s.Pad(16), Background: s.Palette.Surface}`. A style is shared
-  between elements, merged with `With`, and names its states (`Hover`,
-  `Pressed`, `Focused`, `Disabled`, `Checked`) as data.
+  again when what it read changes (`ui.DynamicOn(key, fn)` when only a
+  key should).
+- **Looks are style attributes** of package `style`, imported as `s`:
+  `.Style(s.Width(s.Fill), s.Padding(16), s.Background(s.Palette.Surface))`.
+  `s.Of` bundles them into a value shared between elements, later
+  attributes win, each sets exactly its value (`0` and `false` too), and
+  states (`s.Hover`, `s.Pressed`,
+  `s.Focused`, `s.Disabled`, `s.Checked`) are attributes too.
 - **Events are handlers.** `OnClick`, `OnKey`, `OnSubmit` and
   `ui.Shortcut` run between frames and change signals. Widgets that edit a
   value take its signal: `ui.TextInput(draft)`, `ui.Checkbox(done,
-  "Done")`.
+  "Done")`. Their `OnChange` runs after the user changes the value, not
+  after the app sets the signal.
 - **The window's services** (its theme, clock, clipboard, toasts) are
   methods of the `*ui.Context` that `ui.Current()` returns while the view
   is made and while handlers run.
@@ -113,7 +116,7 @@ moves code written for the `ui` before 1.0, whose views ran every frame.
   positioning.
 - [Text](text.md): text and its style, rich text, links within sentences,
   and fonts.
-- [Styling and themes](styling.md): `ui.Style` and package `style`,
+- [Styling and themes](styling.md): style attributes and package `style`,
   backgrounds, borders, shadows, states, and the theme that follows the
   desktop.
 - [Input](input.md): the pointer, the keyboard focus, shortcuts, the keys
@@ -181,7 +184,7 @@ moves code written for the `ui` before 1.0, whose views ran every frame.
 - [Switch](switch.md): a switch that turns a setting on and off.
 - [Radio](radio.md): radio buttons choosing one value, in a group, and
   check box groups.
-- [Select](select.md): a drop-down choosing one of a list.
+- [Select](select.md): a drop-down choosing one of a list, or several.
 - [Slider](slider.md): a slider setting a value in a range.
 - [Range slider](range-slider.md): two knobs setting a low and a high
   value.
@@ -195,8 +198,12 @@ moves code written for the `ui` before 1.0, whose views ran every frame.
 - [Text-input primitives](text-input-client.md): text an element of your
   own edits, with the system's input methods and the Edit menu.
 - [Number input](number-input.md): a number in a range, typed or stepped.
+- [Scrub area](scrub-area.md): a label the pointer drags across to change
+  a number, as in design tools.
 - [Decimal input](decimal-input.md): an exact decimal, as an amount of money,
   typed or stepped, never rounded.
+- [One-time code input](one-time-code-input.md): a code of a box a
+  character, as a sign-in's verification code.
 - [Search field](search-field.md): a field for searching, which Escape
   clears.
 - [Combobox](combobox.md): a field choosing one of a list, which typing
@@ -205,6 +212,8 @@ moves code written for the `ui` before 1.0, whose views ran every frame.
   typed.
 - [Token field](token-field.md): a list of strings as chips, as tags or
   recipients.
+- [Shortcut recorder](shortcut-recorder.md): a field where the user sets a
+  keyboard shortcut by pressing it.
 - [Editable text](editable-text.md): a text renamed in place, as a file's
   name in Finder.
 - [Find bar](find-bar.md): a bar for finding text, with the count of
@@ -231,6 +240,8 @@ moves code written for the `ui` before 1.0, whose views ran every frame.
 - [Calendar](calendar.md): a month choosing a day.
 - [Date input](date-input.md): a date in a field, chosen in a calendar below
   it.
+- [Date range](date-range.md): a range of days, from one to another, in a
+  calendar or a field.
 - [Time input](time-input.md): the time of day, its hours and minutes typed
   or stepped.
 - [Color picker](color-picker.md): a color well, and the picker it opens
@@ -268,10 +279,13 @@ moves code written for the `ui` before 1.0, whose views ran every frame.
 
 ## Dialogs and messages
 
-- [Dialog](dialog.md): a dialog over the dimmed window.
+- [Dialog](dialog.md): a dialog over the dimmed window, or one for each
+  value a signal holds (`DialogFor`), as the item being edited.
 - [Alert dialog](alert-dialog.md): a question about something important,
   with buttons.
 - [Popover](popover.md): a panel below an element.
+- [Preview card](preview-card.md): a preview of what a link or a mention
+  points to, shown as the pointer rests on it.
 - [Tooltip](tooltip.md): a tip shown as the pointer rests on an element, or
   the keyboard focus comes to it.
 - [Toast](toast.md): a short message near the bottom of the window, with an

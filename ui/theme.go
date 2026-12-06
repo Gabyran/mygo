@@ -12,6 +12,11 @@ import (
 // Resolve gives a color as the theme shows it.
 type Theme struct {
 	Dark bool
+	// DisableAutoDimming keeps disabled elements at their opacity, which
+	// otherwise show at half of it with what is inside them. An app that
+	// sets it shows being disabled in styles of its own (s.Disabled);
+	// input, focus and accessibility still follow the disabled state.
+	DisableAutoDimming bool
 	// Background fills the window.
 	Background style.Color
 	// Surface is the face of buttons, inputs and other controls;
@@ -73,13 +78,25 @@ type Theme struct {
 	Font     string
 	// Spacing is the unit of room that Space measures in, to size the
 	// paddings and gaps of an app's own elements in step: 4 by default,
-	// 3 compact, 5 roomy; 0 is 4.
+	// 3 compact, 5 roomy; 0 is 4. The built-in widgets' paddings, gaps
+	// and sizes, made for 4, scale with the window's theme's, as do the
+	// base styles of an app's components (Element.BaseStyle).
 	Spacing float32
 	// TooltipDelay is how long the pointer rests on an element before its
 	// tooltip shows: 0 is 0.6 seconds, and a negative delay shows it at
 	// once. Within two thirds of it after a tip went, the next one shows
 	// at once.
 	TooltipDelay time.Duration
+
+	// followed is what WithPreferences changed, nil where it has not.
+	followed *followedTheme
+}
+
+// followedTheme is a theme before and after following the desktop's
+// preferences.
+type followedTheme struct {
+	_        [0]func() // used by pointer, so there is no value equality to link
+	from, to Theme
 }
 
 // token returns the theme's color of a token.
@@ -160,7 +177,7 @@ func LightTheme() *Theme {
 		AccentHover:     style.Hex("#1d4ed8"),
 		AccentPressed:   style.Hex("#1e40af"),
 		AccentText:      style.Hex("#ffffff"),
-		InactiveAccent:  style.Hex("#a1a1aa"),
+		InactiveAccent:  style.Hex("#71717a"),
 		Danger:          style.Hex("#dc2626"),
 		Warning:         style.Hex("#d97706"),
 		Success:         style.Hex("#16a34a"),
@@ -209,7 +226,7 @@ func DarkTheme() *Theme {
 // elements in step with one another:
 //
 //	t := ui.Current().Theme()
-//	ui.Column().Style(ui.Style{Gap: t.Space(2), Padding: s.Pad(t.Space(4))})
+//	ui.Column().Style(s.Gap(t.Space(2)), s.Padding(t.Space(4)))
 func (t *Theme) Space(n float32) float32 {
 	s := t.Spacing
 	if s <= 0 {
@@ -265,10 +282,48 @@ func (t *Theme) setAccent(a style.Color) {
 // WithPreferences returns a copy of the theme following the desktop's
 // settings p as the default themes do: in p's accent (WithAccent), with
 // borders and secondary text stronger and the focus ring opaque under
-// HighContrast, and FontSize TextScale times larger.
+// HighContrast, and FontSize TextScale times larger. A theme that
+// followed them follows them again from what it was: the same settings
+// twice change nothing, and settings turned off go back, keeping what was
+// set since.
 //
 //	c.SetTheme(myTheme.WithPreferences(c.Preferences()))
 func (t *Theme) WithPreferences(p Preferences) *Theme {
+	from := *t
+	if f := from.followed; f != nil {
+		from.unfollow(f)
+		from.followed = nil
+	}
+	u := from.follow(p)
+	u.followed = &followedTheme{from: from, to: *u}
+	return u
+}
+
+// unfollow puts back what following f changed, keeping what was set
+// since. It covers each field follow changes.
+func (t *Theme) unfollow(f *followedTheme) {
+	back := func(c *style.Color, from, to style.Color) {
+		if *c == to {
+			*c = from
+		}
+	}
+	back(&t.Accent, f.from.Accent, f.to.Accent)
+	back(&t.AccentHover, f.from.AccentHover, f.to.AccentHover)
+	back(&t.AccentPressed, f.from.AccentPressed, f.to.AccentPressed)
+	back(&t.AccentText, f.from.AccentText, f.to.AccentText)
+	back(&t.Selection, f.from.Selection, f.to.Selection)
+	back(&t.Focus, f.from.Focus, f.to.Focus)
+	back(&t.Border, f.from.Border, f.to.Border)
+	back(&t.BorderStrong, f.from.BorderStrong, f.to.BorderStrong)
+	back(&t.TextMuted, f.from.TextMuted, f.to.TextMuted)
+	back(&t.Scrollbar, f.from.Scrollbar, f.to.Scrollbar)
+	if t.FontSize == f.to.FontSize {
+		t.FontSize = f.from.FontSize
+	}
+}
+
+// follow returns a copy of the theme following p.
+func (t *Theme) follow(p Preferences) *Theme {
 	u := t.WithAccent(p.Accent)
 	if p.HighContrast {
 		text := t.Resolve(t.Text)

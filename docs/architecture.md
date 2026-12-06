@@ -1254,9 +1254,9 @@ fake host. Desktop files of `darwin` and `linux` exclude `ios` and
   Android, a frame asked for crosses to the UI thread before Choreographer
   asks for the next refresh: while the view animates, each frame asks for
   the next as soon as it knows it moves (`platform.FrameAheadSurface`,
-  `engine.frameAhead`): as it starts for a fling or a glide, as the view
-  calls `Painter.AnimationFrame`, once the build is done for what else it
-  started moving, and before it presents; once a frame, never once
+  `engine.frameAhead`): as it starts for a fling or a glide, as a drawing
+  calls `Painter.AnimationFrame`, once it laid out and painted for what
+  else it started moving, and before it presents; once a frame, never once
   presented, so a frame taking most of a refresh does not halve the rate
   (#2131); the surface's `pending` and the host's
   `framePending` coalesce the request the frame's end makes. The host asks
@@ -2763,6 +2763,19 @@ get (`Menu.Apply`).
 macOS gets a default menu bar (App, File, Edit, View, Window), which is what
 makes Cmd+C/V/Q work; other platforms get none unless the app sets one.
 
+A shortcut recorder of native UI (`ui.ShortcutRecorder`) takes every key
+first while it records (`platform.KeyCaptureSurface`, which only its code
+calls): macOS's surface adds a local monitor of key downs, made once, that
+sends them to the content before `sendEvent:` runs the menus' key
+equivalents; Windows' skips the app's accelerators and gives
+`DefWindowProc` no key (Alt, F10, Alt+Space); Linux's capture-phase
+shortcut controller and Alt/F10 reveal let the key go on; the web backend
+prevents the browser's defaults and its clipboard shortcuts; phones' hosts
+already give hardware keys to the content first. The recorder refuses a
+shortcut of the window's or the app's menu, which it reads as snapshots
+through `surface.Conn.Menus` (a `surface.MenuShortcuts` held as an `any`,
+so other apps link no method of it).
+
 A page's own context menu (`context_menu.go`, `Page.OnContextMenu`) goes the
 other way: while a listener is set (`WindowHandler.HandlesContextMenu`), the
 backend describes the menu the web view is about to show as a
@@ -3309,11 +3322,17 @@ closed window is retained.
   A Windows finger's `WM_POINTERCAPTURECHANGED` ends it as a cancel
   does.
 - **Assistive technology.** Once it asks for a surface's content, the
-  backend sends `AccessibilityOn`, and the engine describes every frame
-  (`ui/access.go`) as a `platform.AccessTree`: nodes in pre-order with
-  roles, names, values, ranges, states, bounds and actions, under
-  `UpdateAccessibility`. Backends keep a native object per node ID and
-  tell the system what changed between trees: subclasses of
+  backend sends `AccessibilityOn`, and after each frame the engine
+  describes the window (`ui/access.go`) as a `platform.AccessTree`: nodes
+  in pre-order with roles, names, values, ranges, states, bounds and
+  actions. It makes the tree in memory it keeps from frame to frame (two
+  trees, in turn) and tells it under `UpdateAccessibility` only where it
+  differs from the last it told (`sameAccess`): a caret blinking or a
+  color changing tells nothing. A backend keeps the tree it is told until the next. Backends keep a
+  native object per node ID and tell the system what changed between
+  trees, updating the objects in place when the tree has the same nodes
+  under the same parents (as typing changes only a field's value):
+  subclasses of
   `NSAccessibilityElement` and AppKit's notifications on macOS; on Linux
   objects implementing `GtkAccessible`, each with its `GtkATContext`,
   which GTK bridges to AT-SPI (the names below are GTK's, and AT-SPI's
@@ -3656,7 +3675,7 @@ closed window is retained.
     value until an upstream dependency changes). `Effect` runs side effects;
     `Binding[T]` (`reactive.Bind`) is a specialized effect that reads tracked
     and writes untracked only when the value changes, backing reactive element
-    properties (`StringValue`, `BoolValue`, `FloatValue`, `StyleValue` —
+    properties (`StringValue`, `BoolValue`, `FloatValue`, style attributes —
     plain values create no binding). `Watch[T]` (`ui.Watch`, `ui.WatchFunc`)
     splits tracking into two phases: a tracked `compute` phase with equality
     cutoff and an untracked `apply(v, prev)` phase whose owned children and
@@ -3708,7 +3727,35 @@ closed window is retained.
     status bit); reading a signal with an active owner but no observer
     (e.g., directly in a component body) calls `reactive.UntrackedRead`.
     Development builds' inspector and `Tester` (`Untracked`,
-    `OwnedWrites`) report both with the caller's file and line.
+    `OwnedWrites`) report both with the caller's file and line, and a
+    `ui.Watch` or `ui.Effect` whose first run read nothing tracked
+    (`Watch.Static`, `Effect.Static`), which nothing will run again
+    (`StaticEffects`); bindings of properties are not reported, as a
+    function of values fixed at creation is fine there.
+  - *Stores* (`internal/reactive/store.go`, `reconcile.go`; aliased as
+    `ui.Store`). A store is a tree of nodes, each with a version: the
+    root, the `Field`s readers made (lenses, `func(*T) *E`, kept in their
+    parent's `kids` and removed with their owner) and, under a store of a
+    slice, `ForStore`'s view (`reactive.View`, the `StoreView` that `forStoreList`
+    in `ui/each.go` is) whose rows' nodes are its elements. `Update`
+    runs the draft on the live value and then diffs the nodes that exist:
+    a node of a flat type (no pointer, slice, map, interface, channel or
+    func, judged once per type with `reflect`, never `Type.Method`)
+    compares a copy it kept with `==`; a pointer to one compares what it
+    points to with a comparer built from the layout (`equalFunc`); any
+    other type bumps on every Update reaching it, its `Select` memos
+    cutting off. A node's own `Update` diffs its subtree and calls
+    `touched` up its parents, which rediff only siblings that overlap the
+    write's span or reach through pointers. `ForStore`'s view compares the
+    slice's keys with its rows': unchanged, it diffs each row's node;
+    changed, it notifies a shape signal and `ForStore` places the rows again,
+    keeping the nodes of the keys that stay. `ForStore` is `For` with kept
+    rows, apart from it so that apps whose `For`s show values link none
+    of the store (each `For` instantiation would otherwise grow by about
+    26 KB). With
+    `reactive.StoreWrittenOutside` set (inspector, `Tester.StoreWrites`),
+    `Update` first checks that no node's part changed since it was told
+    (a write outside `Update`).
   - *Control flow, resources, and implicit parent stack.* Structural updates
     use `kindGroup` nodes (`ui/flow.go`, invisible layout-transparent groups
     flattened by `firstKid`/`nextKid`, like CSS `display: contents`): `Show`
@@ -3744,15 +3791,74 @@ closed window is retained.
   `x.gone`, clears hover/focus/press, and appends it to `retired`;
   `engine.recycle` frees retired slots after the frame presents, bumping `gen`
   so stale `Element` handles cannot alias recycled nodes.
-- **Interned styles** (`style`, `ui/style.go`). Visual and layout properties
-  are a single comparable struct `ui.Style`, whose field values and theme
-  tokens (`s.Palette.*`, `s.LightDark`) live in package `style` (imported as
-  `s`). Zero values mean unset and `Style.With` merges styles field by field.
-  Each window's `styleTable` interns every distinct `Style` to a `uint32` ID:
-  `node.base` holds a widget's base style, `node.style` merges the app's
-  `Style` over it, and `node.rstyle` caches the resolved style with active
-  interaction states (`Hover`, `Pressed`, `Focused`, `Disabled`, `Checked`)
-  merged in `styleTable.resolved`. When a style or state changes, `restyle`
+- **Style attributes** (`style`, `internal/styleattr`, `ui/styleattrs.go`).
+  An app styles an element with attributes of package `style` (imported
+  as `s`): `s.Width(240)`, `s.Hover(…)`, `s.When(cond, …)`, bundles made
+  with `s.Of`, given to `Element.Style(attrs ...s.Attr)` in order, later
+  ones winning. An `s.Attr` is four words, `styleattr.Attr{op, a, b, p}`:
+  an `*Op` (its name, kind, the unit and offset it writes, and its
+  `Decode`, `Eval` or `Bind`) and its value, in the words or behind `p`.
+  Constructors tell constants apart by a nil `*V`: they pass
+  `any((*V)(nil))`, which boxes nothing, and the address of their value
+  to their kind's one function (`lenOf`, `colorOf`, `number`), so that a
+  constant attribute allocates nothing and each instantiation, one per
+  GC shape, is a call; they name an op's `Eval` only in the cases of
+  functions, signals and memos, after, which an instantiation for a
+  constant leaves out, so that an app links an attribute's reactive code
+  only if it gives one. Values held in the words (lengths, numbers,
+  flags, enumerations, colors) decode through `styleattr.PutWords`,
+  which writes as many bytes as the unit holds; the others have a
+  `Decode` of their own. Kinds: a plain property
+  decodes into the resolved style; a bundle (`s.Of`) is decoded once,
+  where it is made, into a `styleattr.Mem`, the resolved style's layout,
+  or keeps its parts when some change; a state holds a bundle of
+  constants; a reactive attribute, `s.When` and `s.Dynamic` each make one
+  binding, writing a layer of the app's style (`x.layers`,
+  `ui/stylelayers.go`); a live one (`ui.LivePose`, `ui.LiveOpacity`)
+  mounts on the paint path, with no binding for an animated value.
+  `engine.applyStyle` decodes constants itself and hands the others to
+  their op's `Bind`, which for the attributes of package `style` calls a
+  method of `styleattr.Host` (`BindEval`, `BindWhen`, `BindDynamic`,
+  implemented by `ui.styleHost`, the window's `Context`): the linker
+  keeps a method only where a call of it is, so an app links the
+  binding of a kind of attribute, and `reactive.Bind`'s instantiation
+  for it, only if it makes one. Nesting that cannot work (a state in a state, a value
+  that changes in a state or in `s.When`) panics where the attribute is
+  made, and `mygo vet` (`internal/uivet`) reports it.
+- **Interned styles** (`ui/style.go`). What attributes resolve to is the
+  unexported `cstyle`: its properties, and a mask of the **units** set
+  (a property, or a side of edges and a part of a pose, which set
+  apart), so that zero means zero: merging copies the units set, and
+  code that tells a zero set from none (gaps, the inheritance of text)
+  asks `has`. `internal/styleattr/units.go`, the table of units (an
+  offset, a size and a kind each, six bytes; their names in `UnitNames`,
+  which only the inspector and tests read) and the layout `Mem` shares
+  with `cstyle`, is generated from `cstyle` by `go test ./ui -run
+  TestStyleUnits -update`. Each window's `styleTable`
+  interns every distinct style to a `uint32` ID; a bundle keeps its id in
+  `Bundle.Cache`, with the table's `serial`, so that giving an element a
+  bundle looks nothing up. `node.base` holds a widget's base style,
+  `node.style` merges the app's layers over it, and `node.rstyle` caches
+  the resolved style with active interaction states (`Hover`, `Pressed`,
+  `Focused`, `Disabled`, `Checked`) merged in `styleTable.resolved`. The
+  table tells styles apart by their bytes, not field by field:
+  `styleLayout` (made from `cstyle`'s type with reflect, once) knows
+  where its padding is, which `canon` zeroes, and its strings, which
+  compare and hash by their text; `cstyle.hash` folds the words into
+  eight lanes. Pointers (states' styles, gradients, `Shadows`)
+  compare by address. Styles equal field by field but whose bytes differ
+  (+0 and −0, which is all) take two ids and diff to nothing. `cstyle`
+  cannot be compared with `==` (a `[0]func()` field): the compiler would
+  otherwise make an equality function of its 140 fields, kilobytes, for
+  it and each type holding one; code compares with `cstyle.equal`.
+  Applying a style mostly skips even that: `recent` holds the last four
+  ids interned, which a style the same to the byte finds with one memory
+  compare, and `pairs` caches by their two ids the merges of layers
+  (`styleTable.merged`), the compositions of base and app styles
+  (`engine.composeStyle`, cleared when the theme's spacing changes) and
+  `styleDiff`'s results, so that a thousand rows given one style, or the
+  same binding's value, repeat none of the work. Sweeps clear both. When a
+  style or state changes, `restyle`
   diffs the old and new resolved styles (`styleDiff`) and marks only the
   required dirty bits: color/background/radius/shadow/opacity/pose changes
   mark `dirtyPaint` (updating cached text colors in place via `recolor`
@@ -3865,19 +3971,28 @@ closed window is retained.
 - **Motion and transitions** (`ui/motion.go`, `ui/transition.go`,
   `ui/content.go`). Animation lives below the view on retained node tracks
   (`nodeExt.motion`, `nodeExt.content`), stepped by `engine.motion.tick`
-  before layout and paint without running any signal bindings. `Style.Pose`
-  applies post-layout 2D transforms (`poseMatrix`) to paint and inverse-mapped
-  pointer hit testing; `Style.Transition` (`*ui.Transition`, held behind the
+  before layout and paint without running any signal bindings. A pose
+  (`s.Pose`, `s.X`, …) applies post-layout 2D transforms (`poseMatrix`) to paint and inverse-mapped
+  pointer hit testing; `ui.Animate` (a `*ui.Transition`, held behind the
   `TransitionValue` interface so apps without transitions link none of
   `motionEngine`) animates changes to resolved styles (colors, opacity,
   radius, shadow, `Pose`, and opt-in `Position` and `Size`) with analytical
-  springs (`Smooth`, `Snappy`, `Bouncy`) or easing curves. `Style.Enter` and
-  `Style.Exit` animate presence in `Show`, `For`, `Dynamic`, and layers;
+  springs (`Smooth`, `Snappy`, `Bouncy`) or easing curves. `s.Enter` and
+  `s.Exit` animate presence in `Show`, `For`, `Dynamic`, and layers;
   exiting nodes remain in place flagged `flagExiting` (taking no layout room,
   input, focus, or accessibility) until their tracks finish. `Element.ContentTransition`
   crossfades or numerically rolls text changes. Reduced motion
   (`Preferences.ReduceMotion`) snaps `Pose`, `Position`, and `Size` while
-  keeping non-positional fades and color transitions.
+  keeping non-positional fades and color transitions. `ui.LivePose` and
+  `ui.LiveOpacity` (`ui/live.go`, attributes of kind `sa.KindLive`) give a node a pose and an opacity of
+  its own, kept in its motion state (`motionState.live`) and put over
+  what its style or tracks show (`motionState.show`, `engine.relive`
+  as its style changes); `node.live` has `paintStyle` and `matrixOf`
+  read them. An `*ui.Animated` bound so (`LivePose`, `Animated.paintTo`)
+  writes its value into the nodes as it moves and marks them to paint
+  (`repose`), running no binding and making no style; functions and
+  signals run one binding that sets only the value. `engine.relive` is
+  set by the first such element, so apps without link none of it.
 - **Input, focus, and opt-in platform features** (`ui/input.go`,
   `ui/platform.go`, `ui/touch.go`, `ui/devstate.go`). Hit testing walks
   `engine.layers` top-down then `engine.root` directly on the retained tree,
@@ -3888,13 +4003,12 @@ closed window is retained.
   `node.state` directly and restyle/repaint without firing app bindings.
   Opt-in features register hooks on `engine` from their constructors
   (`ui/platform.go`: `engine.on`, `afterFrame`, `pointerGesture`,
-  `toucher`, `devAttach`, `inspectorAttach`) so apps that do not use them
+  `toucher`, `inspectorAttach`) so apps that do not use them
   link none of their code: embedded `WebView`/`NativeView`, `NativeGlass`,
   custom title bars (`TitleBar`, `DragWindow`, `MaximizeButton`), file and
   native data drops/drags (`ui/drop.go`, `ui/dragdrop.go`), multi-touch
   (`ui/touches.go`), phone scroll/fling/rubber-band physics (`ui/touch.go`,
-  linked only on iOS/Android/js via `ui/touch_mobile.go`), and `mygo dev`
-  restart state (`ui/devstate.go`, omitted in release builds).
+  linked only on iOS/Android/js via `ui/touch_mobile.go`).
 - **The inspector** (`ui/inspector.go`, `inspector_panel.go`,
   `inspector_style.go`, `inspector_values.go`, `inspector_overlay.go`;
   docs/ui/inspector.md), as Chrome's developer tools. A window whose
@@ -3918,7 +4032,7 @@ closed window is retained.
   the work of input to the panel. After a frame of the view, the panel
   follows it in the next: the tree (a `List` of the tags of the elements
   shown) and the element chosen (`describe`) are read anew and set only
-  when they changed. The values of `Style`'s fields are written as Go and
+  when they changed. The values of style properties are written as Go and
   read back from what is typed in one file, `inspector_values.go`
   (`stylePkg`, `valuePkg`), with a small parser of its own, not go/parser.
   Signals read outside any binding (`reactive.UntrackedRead`) are noted
@@ -4010,7 +4124,7 @@ closed window is retained.
     tail block; `ui/chart` draws scales and marks with `ui.Path` and
     `Painter`; `ui/command` composes a modal `Dialog` and virtual `List`;
     `ui/mobile` provides phone sheets, drawers, page views, swipe rows, and
-    wheels on `ui.Style` poses and transitions.
+    wheels on style poses and transitions.
 - **Web views** (`webview.go`, `ui/webview.go`, `webview.go` of each
   backend). `Window.NewWebView` makes a web view of a window showing
   `Content`, whose page lives in a `Window` of its own that no list holds,
@@ -4039,7 +4153,7 @@ closed window is retained.
   corners and show it scaled, keeping its layout, so that it shows as its
   hole does over a transparent window too. A
   press there goes to the page and comes to the content as `WebViewPress`,
-  which notes it for `PressedOutside` and moves the focus to the web
+  which runs the `OnPressOutside` handlers (`pressOutside`) and moves the focus to the web
   view's element, unshown; the engine sets no cursor while the pointer is over a web view
   (`cursorUnknown`), whose page sets it. Web views the frame does not build
   hide and keep their pages. Glyphs over a hole are not on an opaque
@@ -4207,8 +4321,8 @@ closed window is retained.
   makes of their shader, with its SHA-256: renderers compile the source
   when it no longer matches, as when their head or tail changed since,
   and an effect's tests fail then. Package `ui` gives packages a hook,
-  `Element.Material` (a `ui.Material`, built with its element when it is
-  a `MaterialBuilder`), and `Painter.Effect`, which only this module's
+  `Element.Material` (a `ui.Material`, or `Element.MaterialFunc` for one
+  that follows signals), and `Painter.Effect`, which only this module's
   packages can call, since effects are internal types. An effect's shape
   has continuous corners where its op does, which the renderer covers as
   such, while the effect gets positive radii and takes them as circular.
@@ -4301,8 +4415,8 @@ closed window is retained.
   flat when it no longer overlaps, so the frames before change what a
   group costs, never what shows. Holes (web views) and effects reading
   their backdrop keep a group flat, as no layer shows what is behind
-  it. The code is linked by `Opacity`, `Transition` and `AnimatePose`
-  (`linkGroups`). A blurred or kept element fades its canvas at its
+  it. Paint reaches `paintGroup` for any element faded below 1, so every
+  app links it. A blurred or kept element fades its canvas at its
   opacity rather than each op in it, and paints nothing faded out.
   `ui/shader` gives an effect's entry point (`ColorEffect`,
   `DistortionEffect`, `LayerEffect`) a `Fragment` that calls it, and the bridge reads the content as image 3
@@ -4479,20 +4593,19 @@ closed window is retained.
     corners and as smooth as the glyph; color glyphs stroke their alpha.
     Cached with the glyphs, under a key with the width, and drawn by
     every renderer as any mask glyph, all of a text's before its glyphs
-    (`paint-order: stroke fill`). `TextStroke` and `NewTextStroke`, which
-    a text's or a run's `Style.TextStroke` takes, link it, so that apps
-    that stroke no text do not.
+    (`paint-order: stroke fill`). The attribute `ui.TextStroke`, which a
+    text or a run takes, links it, so that apps that stroke no text do
+    not.
   - *Shadows.* `TextShadow`, a text's or a run's, draws each glyph's shadow
     as a mask of its own (`System.ShadowGlyph`), the glyph's coverage
     (the alpha of a color glyph) blurred in Go by a separable Gaussian
     of sigma half the blur, as CSS has it, padded by three sigmas and
     capped at 64 pixels. Cached with the glyphs, under a key with the
     sigma, and drawn as a mask glyph at the offset, all of a text's
-    before its strokes and glyphs. `NewTextShadow`, which `TextShadow`
-    takes, links it: a
-    `TextShadow` has no fields to set otherwise, so a shadow that paints
-    is one that linked it.
-  - *Tabs.* `Style.TabSize` sets tab stops every that many spaces of the
+    before its strokes and glyphs. The attribute `ui.TextShadow` links
+    it, and is the only way to give one, so a shadow that paints is one
+    that linked it.
+  - *Tabs.* `s.TabSize` sets tab stops every that many spaces of the
     style's font, letter spacing included, from the start of each line,
     which each engine takes natively: Core Text's paragraph style (no
     tab stops but a `DefaultTabInterval`), DirectWrite's
@@ -4651,7 +4764,7 @@ closed window is retained.
   not fit is broken again, narrower by the hyphen, where Unicode's line
   breaking allows (else the hyphen overflows, as a long word does), and
   the rest anew (`breakLines`). The padding of a span (`text.Span.PaddingX`
-  and `PaddingStart`, from the left and right of a run's `Style.Padding`),
+  and `PaddingStart`, from the left and right of a run's `s.Padding`),
   which engines know nothing of, is the shared layout's too: `padLine`
   moves the glyphs of each line's piece of the span in, and those after
   it on, by the padding at both ends of each piece, as CSS's
@@ -4659,10 +4772,10 @@ closed window is retained.
   not fit with the padding of its pieces is broken again, narrower by it,
   and the rest anew, and an ellipsis leaves room for it. A paragraph
   without an indent, a soft hyphen or a padded span is shaped once.
-  `Params.Balance` (`Style.Balance`) breaks a paragraph that wraps at
+  `Params.Balance` (`s.Balance`) breaks a paragraph that wraps at
   narrower widths, bisecting to a quarter of a DIP, for the narrowest
   that keeps its count of lines (`System.balance`); `Params.Pretty`
-  (`Style.Pretty`) breaks again only its last two lines, when the last
+  (`s.Pretty`) breaks again only its last two lines, when the last
   is a word alone, bisecting for the widest width at which the line
   before gives it a word and they stay two, at a space
   (`System.prettyLines`), which the first text or `TextShape` asking for
@@ -4925,8 +5038,10 @@ closed window is retained.
     it what the last frame changed outside them, so there is no buffer
     age to track. The frame clears the rectangles
     (`ID3D11DeviceContext1::ClearView`, which Direct3D 11.1 has, WARP too)
-    and draws the batches scissored to each; a frame that changed nothing
-    is not presented. With WARP, on a runner
+    and draws the batches that draw there (`gpu.Builder.BoundBatches`)
+    scissored to each, uploading only their instances into the buffer it
+    maps anew (`D3D11_MAP_WRITE_DISCARD`), whose rest no draw reads; a
+    frame that changed nothing is not presented. With WARP, on a runner
     without a GPU, a caret blinking in a window of 1280×760 pixels took a
     tenth of the CPU's time it took drawn whole;
   - `internal/gpu/metal` with a shader in Metal Shading Language
@@ -5040,7 +5155,11 @@ closed window is retained.
     rather than clearing it, copies a texel cleared to the frame's color
     over the area (with the `down` pass, so that the GPU converts the
     color as it does clearing), and draws the batches scissored to it,
-    leaving out those outside. The area is up to eight rectangles apart
+    leaving out those outside: outside where their ops draw, by the
+    Differ's bounds (`gpu.Builder.BoundBatches`), not their scissor
+    rectangles alone, which are mostly the window's (a frame typing into
+    a field above 200 rows drew 7 batches of 400, one call each). The
+    area is up to eight rectangles apart
     from each other (`gpu.Part`, from the Differ's, which `gpu.Ages`
     keeps for each drawable, those that meet or nearly do merged, and
     past eight the two whose union grows least): a spinner in one corner
@@ -5273,7 +5392,7 @@ closed window is retained.
   3.3 and once with OpenGL ES 3.0.
 
 A new widget composes retained elements (`ui/widgets.go`), sets a base
-`ui.Style` with `style.Palette` tokens (`baseStyle`, or `Element.BaseStyle`
+style of attributes with `style.Palette` tokens (`baseStyle`, or `Element.BaseStyle`
 outside package `ui`), binds signals or keeps private state in `nodeExt`,
 handles interaction with event handlers (`OnClick`, `OnKey`, `OnPointer`, …),
 paints custom visuals in `Draw`, and gets `Tester` tests with `Stats` count
@@ -6338,10 +6457,10 @@ which npm allows only for packages that exist: the first release uses an
 6. **For native UI**, build on the 1.0 model (`docs/rfc/retained-ui.md`,
    "Native UI" above): a constructor takes no context and makes its
    element in the current parent; properties that change take a value, a
-   signal, a memo or a function (`StringValue`, `BoolValue`, `StyleValue`),
+   signal, a memo or a function (`StringValue`, `BoolValue`, `s.LengthValue`),
    so that a constant makes no binding; a widget that edits a value takes
-   its signal; actions are handlers (`On…`), looks are fields of
-   `ui.Style` (states included), and window services are methods of
+   its signal; actions are handlers (`On…`), looks are style attributes
+   (states included), and window services are methods of
    `Context`. Test it with `ui.Tester`, with no untracked reads
    (`Untracked`) and its work checked by counts (`Stats`).
 7. **Keep apps that don't use it the same size** (see "Binary size"):

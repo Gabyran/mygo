@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	page = ui.Style{Width: s.Fill, Height: s.Fill, Align: s.Center, Justify: s.Center, Gap: 12}
-	big  = ui.Style{FontSize: 40, FontWeight: s.Bold}
+	page = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12))
+	big  = s.Of(s.FontSize(40), s.FontWeight(s.Bold))
 )
 
 // counter is the window's view. It runs once and makes the elements; the
@@ -55,8 +55,8 @@ func main() {
 
 - **状态是信号。** `ui.NewSignal(0)` 保存一个值；`Get` 读取它，`Set` 和 `Update` 修改它。`ui.NewMemo` 从其他值派生出一个值，并保留它，直到那些值变化。
 - **属性会绑定。** 属性接受一个值，或者一个信号、一个 memo、一个返回值的函数：`ui.Text("Hi")` 永远不变，`ui.Text(name)` 跟随信号 `name`，`Disabled(func() bool { return n.Get() == 0 })` 跟随 `n`。信号变化时，只有读取它的属性会重新运行，也只有它们改变的部分会重新布局和绘制。`ui.Textf("%d items", count)` 跟随其参数中的信号。
-- **会变化的结构也是元素。** 视图中普通的 `if` 或 `for` 只运行一次。`ui.Show(cond, then, otherwise)` 随 `cond` 的变化显示一个分支或另一个分支，`ui.For(items, key, row)` 为每一项创建一行，并按键保留各行，`ui.Dynamic(fn)` 在它读取的内容变化时重新运行普通 Go 代码。
-- **外观是一个值。** `ui.Style` 包含所有视觉字段；字段的值在 `style` 包中，导入为 `s`：`ui.Style{Width: s.Fill, Padding: s.Pad(16), Background: s.Palette.Surface}`。一个样式可以在元素之间共享，用 `With` 合并，并以数据的形式写出它的各个状态（`Hover`、`Pressed`、`Focused`、`Disabled`、`Checked`）。
+- **会变化的结构也是元素。** 视图中普通的 `if` 或 `for` 只运行一次。`ui.Show(cond, then, otherwise)` 随 `cond` 的变化显示一个分支或另一个分支，`ui.For(items, key, row)` 为每一项创建一行，并按键保留各行，`ui.Dynamic(fn)` 在它读取的内容变化时重新运行普通 Go 代码（只应由一个键决定时用 `ui.DynamicOn(key, fn)`）。
+- **外观是样式属性**，来自 `style` 包，导入为 `s`：`.Style(s.Width(s.Fill), s.Padding(16), s.Background(s.Palette.Surface))`。`s.Of` 把它们组合成可在元素之间共享的值，后面的属性优先，每个属性设置的就是给它的值（`0` 和 `false` 也一样），状态（`s.Hover`、`s.Pressed`、`s.Focused`、`s.Disabled`、`s.Checked`）也是属性。
 - **事件是处理器。** `OnClick`、`OnKey`、`OnSubmit` 和 `ui.Shortcut` 在帧与帧之间运行，并修改信号。编辑某个值的控件接受该值的信号：`ui.TextInput(draft)`、`ui.Checkbox(done, "Done")`。
 - **窗口的服务**（主题、时钟、剪贴板、toast）是 `*ui.Context` 的方法；在创建视图期间和处理器运行期间，`ui.Current()` 返回这个 `*ui.Context`。
 - **测试在没有窗口的情况下运行视图。** `ui.NewTester(view, w, h)` 可以点击、键入和读取文本，并统计每次变化所做的工作（`Stats`）；见[测试](testing.md)。
@@ -69,7 +69,7 @@ func main() {
 - [数据、副作用和错误](data.md)：在主线程之外获取的 `NewAsync`、包住读取者的 `Loading` 和 `Errored`、`IsPending` 和 `Refresh`、`Watch` 以及信号在哪里写入、`Flush`，以及可写的 memo。
 - [布局](layout.md)：行与列、尺寸、间距、对齐和定位。
 - [文本](text.md)：文本及其样式、富文本、句子内的链接和字体。
-- [样式与主题](styling.md)：`ui.Style` 和 `style` 包、背景、边框、阴影、状态，以及跟随桌面的主题。
+- [样式与主题](styling.md)：样式属性和 `style` 包、背景、边框、阴影、状态，以及跟随桌面的主题。
 - [输入](input.md)：指针、键盘焦点、快捷键、按住的键、输入法、拖入的文件，以及需要接收所有按键的控件。
 - [拖放](drag-and-drop.md)：在窗口内拖动的值，以及与其他应用之间拖入拖出的数据。
 - [页面与导航](navigation.md)：带历史记录的页面路由器、布局，以及后退和前进。
@@ -108,7 +108,7 @@ func main() {
 - [复选框](checkbox.md)：打开和关闭某个选项的复选框。
 - [开关](switch.md)：打开和关闭某项设置的开关。
 - [单选按钮](radio.md)：在组中选择一个值的单选按钮，以及复选框组。
-- [选择器](select.md)：从列表中选择一项的下拉菜单。
+- [选择器](select.md)：从列表中选择一项或多项的下拉菜单。
 - [滑块](slider.md)：在范围内设置值的滑块。
 - [范围滑块](range-slider.md)：两个旋钮设置低值和高值。
 - [步进器](stepper.md)：上下步进值的箭头。
@@ -119,11 +119,14 @@ func main() {
 - [文本输入](text-input.md)：一行或多行的文本，带有选择、撤销、剪贴板和输入法。
 - [文本输入原语](text-input-client.md)：由你自己的元素编辑的文本，支持系统的输入法和“编辑”菜单。
 - [数字输入](number-input.md)：范围内的数字，键入或步进。
+- [拖动调值区](scrub-area.md)：指针横向拖过的标签，用来改变数字，如设计工具中那样。
 - [小数输入](decimal-input.md)：精确的小数，例如金额，键入或步进，从不舍入。
+- [一次性验证码输入](one-time-code-input.md)：每个字符一个方框的验证码，例如登录时的验证码。
 - [搜索框](search-field.md)：用于搜索的字段，Escape 会清除它。
 - [组合框](combobox.md)：从列表中选择一项的字段，输入文本可筛选列表。
 - [自动补全](autocomplete.md)：根据已输入的内容提供建议的文本输入。
 - [标记字段](token-field.md)：以小标签呈现的字符串列表，如标签或收件人。
+- [快捷键录制器](shortcut-recorder.md)：用户按下快捷键来设置它的字段。
 - [可编辑文本](editable-text.md)：就地重命名的文本，如 Finder 中的文件名。
 - [查找栏](find-bar.md)：用于查找文本的栏，显示匹配数量。
 - [富文本编辑器](rich-text-editor.md)：带格式、链接、标题、列表、任务和图像的富文本，文字处理器的快捷键和“格式”菜单，富文本复制粘贴，以及 Markdown。
@@ -141,6 +144,7 @@ func main() {
 
 - [日历](calendar.md)：用于选择某一天的月份视图。
 - [日期输入](date-input.md)：字段中的日期，在其下方的日历中选择。
+- [日期范围](date-range.md)：从某一天到另一天的日期范围，在日历或字段中选择。
 - [时间输入](time-input.md)：一天中的时间，小时和分钟可键入或步进。
 - [颜色选择器](color-picker.md)：颜色井，以及它打开的颜色选择器。
 
@@ -171,9 +175,10 @@ func main() {
 
 ## 对话框与消息
 
-- [对话框](dialog.md)：显示在变暗的窗口之上的对话框。
+- [对话框](dialog.md)：显示在变暗的窗口之上的对话框，或为信号持有的每个值显示的对话框（`DialogFor`），例如正在编辑的条目。
 - [警告对话框](alert-dialog.md)：关于重要事项的提问，带有按钮。
 - [浮层](popover.md)：元素下方的面板。
+- [预览卡片](preview-card.md)：链接或提及所指内容的预览，在指针停在它上面时显示。
 - [工具提示](tooltip.md)：指针停在元素上，或键盘焦点移到元素上时显示的提示。
 - [Toast](toast.md)：窗口底部附近的短消息，可带动作，也可不带。
 

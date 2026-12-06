@@ -14,9 +14,9 @@ import (
 // CSS's mask-image, with its mask-composite and its mask-origin and
 // mask-clip.
 type Mask struct {
-	// Image is what the layer masks by: the alpha of a *LinearGradient,
-	// *RadialGradient or *ConicGradient across Box, whatever its colors. A
-	// gradient of one color, as &LinearGradient{From: black, To: black},
+	// Image is what the layer masks by: the alpha of a LinearGradient,
+	// RadialGradient or ConicGradient across Box, whatever its colors. A
+	// gradient of one color, as LinearGradient{From: black, To: black},
 	// shows all of Box.
 	Image Gradient
 	// Composite is how the layer goes with those after it in the list,
@@ -62,11 +62,11 @@ const (
 // first on top, each composited with those after it as its Composite
 // says, as CSS's mask-image with mask-composite does: each point shows as
 // much as the result's alpha there, and nothing shows outside the box (or
-// the Style's ClipInset). No layers takes the mask off. A list whose rows
+// its s.ClipInset). No layers takes the mask off. A list whose rows
 // fade out at its top and bottom edges:
 //
 //	black := s.RGB(0, 0, 0)
-//	fade := &ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+//	fade := ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
 //		{Color: s.Transparent, At: 0}, {Color: black, At: 0.1},
 //		{Color: black, At: 0.9}, {Color: s.Transparent, At: 1},
 //	}}
@@ -75,8 +75,8 @@ const (
 // A ring 1.5 DIPs wide, of a gradient, its middle cut out by a layer over
 // the content box:
 //
-//	solid := &ui.LinearGradient{From: black, To: black}
-//	ring.Style(ui.Style{Radius: 20, Padding: s.Pad(1.5), Gradient: rainbow}).Mask(
+//	solid := ui.LinearGradient{From: black, To: black}
+//	ring.Style(s.Radius(20), s.Padding(1.5), ui.GradientFill(rainbow)).Mask(
 //		ui.Mask{Image: solid, Box: ui.MaskContentBox, Composite: ui.MaskExclude},
 //		ui.Mask{Image: solid},
 //	)
@@ -121,7 +121,7 @@ func (m *maskState) pushMask(p *Painter, id nodeID, r Rect, radius float32, box 
 // clipSelf pushes the clip of the element id, painting, around all it
 // paints: its ClipInset, and its mask. It reports whether any of it
 // shows; its caller pops the clip either way.
-func (p *Painter) clipSelf(id nodeID, box Rect, st *Style, xe *nodeExt) bool {
+func (p *Painter) clipSelf(id nodeID, box Rect, st *cstyle, xe *nodeExt) bool {
 	r, radius := box, float32(0)
 	if ci := st.ClipInset; ci.IsSet() {
 		in := ci.Edges(box.W, box.H)
@@ -144,7 +144,7 @@ func (p *Painter) clipSelf(id nodeID, box Rect, st *Style, xe *nodeExt) bool {
 
 // insetHides reports whether the ClipInset of st hides p, a point in the
 // box of its element.
-func insetHides(st *Style, box Rect, p Point) bool {
+func insetHides(st *cstyle, box Rect, p Point) bool {
 	in := st.ClipInset.Edges(box.W, box.H)
 	return !(Rect{box.X + in[3], box.Y + in[0], box.W - in[1] - in[3], box.H - in[0] - in[2]}).Contains(p)
 }
@@ -156,7 +156,7 @@ func insetHides(st *Style, box Rect, p Point) bool {
 func (p *Painter) pushMask(id nodeID, r Rect, radius float32, box Rect) {
 	layers := p.e.ext[id].mask.(*maskState).layers
 	if len(layers) == 1 && layers[0].Box == MaskBorderBox && layers[0].Image != nil {
-		if _, stripes := layers[0].Image.(*Stripes); !stripes {
+		if _, stripes := layers[0].Image.(Stripes); !stripes {
 			op := scene.Op{Kind: scene.OpPushClip, Rect: p.snap(box)}
 			layers[0].Image.paintOp(p, &op)
 			op.Rect, op.Radii, op.Continuous = p.snap(r), p.radii(radius), continuousCorners
@@ -224,7 +224,7 @@ func (p *Painter) pushMaskLayers(id nodeID, layers []Mask, r Rect, radius float3
 // box, and the radii of its corners in DIPs, as CSS rounds the boxes
 // inside a border and padding: each corner's radius less the wider of its
 // two sides, as the inner edge of a border.
-func maskBox(st *Style, box Rect, b MaskBox) (Rect, [4]float32) {
+func maskBox(st *cstyle, box Rect, b MaskBox) (Rect, [4]float32) {
 	r := scene.Rect{X: box.X, Y: box.Y, W: box.W, H: box.H}
 	radii := scene.Corners(r, st.radii(), false)
 	if b >= MaskPaddingBox && st.bordered() {

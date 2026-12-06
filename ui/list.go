@@ -1,7 +1,7 @@
 package ui
 
 import (
-	"reflect"
+	"math"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/reactive"
@@ -14,24 +14,44 @@ const (
 	accessSelected   = platform.AccessSelected
 
 	accessMultiselectable = platform.AccessMultiselectable
+	accessSegment         = platform.AccessSegment
 )
 
 // Set is a set of keys whose readers follow only the keys they ask
 // about: Has(k) follows whether k is in it, so that choosing a row wakes
 // that row alone. It holds the rows chosen of a list whose user chooses
 // several (SelectMany), and the items open in a tree (Expanded).
+//
+// Its methods (go doc github.com/egoist/mygo/internal/reactive.Set tells more):
+//
+//	Has(k K) bool           whether k is in it, following that answer alone
+//	Keys() []K              its keys, in no order, following the whole set
+//	Len() int               how many keys it holds, following the whole set
+//	PeekHas(k K) bool       Has, subscribing nothing
+//	PeekKeys() []K          Keys, subscribing nothing
+//	PeekLen() int           Len, subscribing nothing
+//	Add(k K)                puts k in it
+//	Delete(k K)             takes k out
+//	Toggle(k K)             puts k in or takes it out
+//	Set(k K, in bool) bool  puts k in or takes it out, reporting whether that changed it
+//	Replace(keys ...K)      makes keys its only keys
+//	Clear() bool            takes every key out, reporting whether it held any
 type Set[K comparable] = reactive.Set[K]
 
 // NewSet returns a set holding keys.
 func NewSet[K comparable](keys ...K) *Set[K] { return reactive.NewSet(keys...) }
 
-// The look of lists' rows, under the app's RowStyle.
+// The look of lists' rows, under the app's RowStyle. As before 1.0, a
+// list is not padded, and a row is a plain box stacking what the row
+// function makes, as wide as the list, rounded as it shows chosen.
 var (
-	listStyle    = Style{Overflow: style.Scroll, Grow: 1, Padding: style.Pad(4)}
-	listRowStyle = Style{Direction: style.Horizontal, Align: style.Center, Gap: 8, Padding: style.Pad(4, 8), Radius: 5}
+	listStyle    = &lazyStyle{make: func() style.Attr { return style.Overflow(style.Scroll) }}
+	listRowStyle = &lazyStyle{make: func() style.Attr { return style.Radius(6) }}
 	// Chosen in a collection without the focus, and with it.
-	chosenDim   = Style{Background: style.Palette.SurfacePressed}
-	chosenFocus = Style{Background: style.Palette.Accent, TextColor: style.Palette.AccentText}
+	chosenDim   = &lazyStyle{make: func() style.Attr { return style.Background(style.Palette.SurfacePressed) }}
+	chosenFocus = &lazyStyle{make: func() style.Attr {
+		return style.Of(style.Background(style.Palette.Accent), style.TextColor(style.Palette.AccentText))
+	}}
 )
 
 // ListRow is a row of a List, as its row function makes it: what it shows
@@ -65,10 +85,13 @@ type ListElement[T any, K comparable] struct {
 	// items are the items shown.
 	items []T
 	// label names an item, for assistive technology and typing.
-	label    func(T) string
-	focus    *Signal[bool]
+	label func(T) string
+	focus *Signal[bool]
+	// keep shows the chosen rows in the accent without the focus too
+	// (KeepAccent).
+	keep     bool
 	styles   chosenStyles
-	rowStyle Style
+	rowStyle style.Attr
 	// selBg and selText color the rows chosen in place of the accent
 	// (SelectionColor, SelectionTextColor).
 	selBg, selText style.Color
@@ -162,18 +185,21 @@ func (l *ListElement[T, K]) pressEdit(r *vrow[T, K], ev PointerEvent, chosen boo
 // Rows are measured, unless RowHeight gives them all one height, which is
 // cheaper for lists of millions. With Select a click or the arrow keys
 // choose a row, with SelectMany several; OnActivate hears Enter and
-// double clicks. The list is one stop of Tab.
+// double clicks. A list choosing rows is one stop of Tab; one choosing
+// none takes no focus.
 //
-// It grows to the room its parent leaves (Grow 1), or is as high as its
-// rows: give it a parent that bounds it, not a ScrollView, where it would
-// be as high as all its rows and make them all, up to 4,096.
+// It is as high as its rows, and scrolls where its parent has less room:
+// Grow it to fill the room its parent leaves. Give it a parent that
+// bounds it, not a ScrollView, where it would be as high as all its rows
+// and make them all, up to 4,096 (but those MadeWhileShown leaves to what
+// the ScrollView shows).
 //
 //	ui.List(app.files, func(f File) int { return f.ID }, func(f File, r ui.ListRow) {
 //		ui.Text(f.Name)
 //	}).Select(app.chosen).RowLabel(func(f File) string { return f.Name })
 func List[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(item T, r ListRow)) *ListElement[T, K] {
 	c := cur()
-	l := newList(c, key, listStyle, listRowStyle)
+	l := newList(c, key, listStyle.get(), listRowStyle.get())
 	l.v.mount = func(r *vrow[T, K]) {
 		l.mountRow(r)
 		row(r.item, ListRow{r})
@@ -184,15 +210,15 @@ func List[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(
 }
 
 // newList makes a list without its rows' content.
-func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle Style) *ListElement[T, K] {
+func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle style.Attr) *ListElement[T, K] {
+	key = hashableKey(key)
 	v, el := newVirtual(c, key, style)
 	l := &ListElement[T, K]{Element: el, v: v, focus: NewSignal(false), rowStyle: rowStyle}
-	if reflect.TypeFor[T]().Comparable() {
-		v.same = sameItem[T]()
-	}
+	v.same = sameItem[T]()
 	v.at = func(i int) T { return l.items[i] }
 	l.ch = &choice[K]{
 		e:     c.e,
+		owner: el.id,
 		count: func() int { return len(l.items) },
 		key:   func(i int) K { return key(l.items[i]) },
 		show: func(i int) {
@@ -202,6 +228,15 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle Sty
 	}
 	l.ch.step = stepList(l.ch.count, v.page)
 	v.selected = l.ch.chosen
+	v.cursor = l.ch.cursor
+	v.choose = func(i int) bool {
+		if v.header != nil && v.header(i) || l.ch.sel == nil && l.ch.set == nil {
+			return false
+		}
+		c.e.setFocus(l.id, true)
+		c.e.handle(func() { l.ch.click(i, 0) })
+		return true
+	}
 	v.placed = func(r *vrow[T, K]) {
 		x := c.e.x(r.node)
 		x.posInSet, x.setSize = r.i+1, v.n
@@ -211,7 +246,9 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle Sty
 		c.e.mark(r.node, dirtyAccess)
 	}
 	l.setRowStyle(rowStyle)
-	el.OnFocus(func(on bool) { l.focus.Set(on) })
+	// The accent stays while the focus is in a row, or in a menu opened
+	// from one.
+	c.e.followFocusOwned(el.id, func(on bool) { l.focus.Set(on || l.keep) })
 	el.OnKey(func(k KeyEvent) bool {
 		if k.Mods == 0 && (k.Key == KeyF2 || k.Key == KeyEnter && macKeys) && l.editChosen() {
 			return true
@@ -219,15 +256,84 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle Sty
 		return l.ch.keyDown(k) || v.pageKeys(k)
 	})
 	c.e.x(el.id).widget = rowEditHost(l)
+	if c.e.rowMenu == nil {
+		c.e.rowMenu = chosenRowMenu
+	}
 	return l
 }
 
+// menuRower is a collection whose row chosen takes the menu key.
+type menuRower interface{ menuRow() nodeID }
+
+// menuRow returns the row chosen that the keys move from, if it is made.
+func (l *ListElement[T, K]) menuRow() nodeID {
+	i, ok := l.ch.cursor()
+	if !ok || i >= l.v.n {
+		return 0
+	}
+	k := l.ch.key(i)
+	if r := l.v.rows[k]; r != nil && reactive.Untrack(func() bool { return l.ch.chosen(k) }) {
+		return r.node
+	}
+	return 0
+}
+
+// chosenRowMenu is the engine's rowMenu: in the focused list, the
+// outermost element with a context menu in the row chosen, and below
+// the row, where its menu opens.
+func chosenRowMenu(e *engine, focused nodeID) (nodeID, Point) {
+	x := e.ext[focused]
+	if x == nil {
+		return 0, Point{}
+	}
+	mr, ok := x.widget.(menuRower)
+	if !ok {
+		return 0, Point{}
+	}
+	row := mr.menuRow()
+	if row == 0 {
+		return 0, Point{}
+	}
+	// Breadth first, for the outermost.
+	level := []nodeID{row}
+	for len(level) > 0 {
+		var next []nodeID
+		for _, at := range level {
+			if e.n(at).flags&(flagDisabled|flagRemoved|flagHidden) != 0 {
+				continue
+			}
+			if x := e.ext[at]; x != nil && x.onMenu != nil {
+				r := e.absRect(row)
+				p := Point{r.X, r.Y + r.H}
+				if e.rtlAt(row) {
+					p.X += r.W
+				}
+				return at, p
+			}
+			for c := e.n(at).first; c != 0; c = e.n(c).next {
+				next = append(next, c)
+			}
+		}
+		level = next
+	}
+	return 0, Point{}
+}
+
 // setRowStyle sets the styles of the rows, chosen or not.
-func (l *ListElement[T, K]) setRowStyle(s Style) {
+func (l *ListElement[T, K]) setRowStyle(s style.Attr) {
 	t := &l.c.e.styles
 	dim, focus := selectionStyles(l.selBg, l.selText)
-	l.styles = chosenStyles{t.pin(t.intern(s)), t.pin(t.intern(s.With(dim))), t.pin(t.intern(s.With(focus)))}
+	l.styles = chosenStyles{t.pin(t.styleID(s)), t.pin(t.styleID(s, dim)), t.pin(t.styleID(s, focus))}
 	l.v.rowStyle = l.styles[0]
+}
+
+// takesPresses reports whether the list's rows do something with a press:
+// choose (which editing a chosen row's text needs too), activate or drag.
+// Otherwise, as before 1.0, they take none, and it goes to what is around
+// them, as the list's own OnPointer.
+func (l *ListElement[T, K]) takesPresses() bool {
+	return l.ch.sel != nil || l.ch.set != nil || l.ch.activate != nil || l.drag != nil ||
+		l.reorder != nil || l.out != nil
 }
 
 // mountRow gives a row being made what makes it a row of the list: its
@@ -235,13 +341,21 @@ func (l *ListElement[T, K]) setRowStyle(s Style) {
 func (l *ListElement[T, K]) mountRow(r *vrow[T, K]) {
 	e := l.c.e
 	id := r.node
-	e.n(id).flags |= flagClickable
+	if l.takesPresses() {
+		e.n(id).flags |= flagClickable
+	}
 	x := e.x(id)
 	x.onPointer = func(ev PointerEvent) {
+		// The items may have changed since the rows were placed: the row
+		// is its item's, wherever it went.
+		i, ok := l.v.current(r)
+		if !ok && ev.Kind == PointerPress {
+			return
+		}
 		if l.drag != nil && l.reorder == nil && l.out == nil && l.ch.set != nil && (ev.Button == 0 || ev.Kind != PointerPress) {
 			// Rows that drag to reorder take a drag from them: a drag
 			// chooses rows only in a list that does not reorder.
-			l.dragPointer(r.i, ev)
+			l.dragPointer(i, ev)
 		}
 		if ev.Button != 0 {
 			return
@@ -250,7 +364,9 @@ func (l *ListElement[T, K]) mountRow(r *vrow[T, K]) {
 		case PointerRelease:
 			if l.held {
 				l.held = false
-				l.ch.click(r.i, 0)
+				if ok {
+					l.ch.click(i, 0)
+				}
 			}
 			return
 		case PointerCancel:
@@ -260,25 +376,30 @@ func (l *ListElement[T, K]) mountRow(r *vrow[T, K]) {
 		default:
 			return
 		}
-		if l.v.header != nil && l.v.header(r.i) {
+		if l.v.header != nil && l.v.header(i) {
 			return
 		}
-		if (l.reorder != nil || l.out != nil) && ev.Mods == 0 && ev.Clicks < 2 && l.ch.set != nil && l.ch.set.PeekLen() > 1 && l.ch.set.PeekHas(r.key) {
-			// Dragging the rows chosen keeps them.
+		if (l.reorder != nil || l.out != nil || l.drag != nil) && ev.Mods == 0 && ev.Clicks < 2 && l.ch.set != nil && l.ch.set.PeekLen() > 1 && l.ch.set.PeekHas(r.key) {
+			// Dragging the rows chosen keeps them; a click on one of them
+			// chooses it alone as the pointer goes up.
 			l.held = true
 			return
 		}
 		if l.editors != nil {
 			l.pressEdit(r, ev, reactive.Untrack(func() bool { return l.ch.chosen(r.key) }))
 		}
-		l.ch.click(r.i, ev.Mods)
+		l.ch.click(i, ev.Mods)
 		if ev.Clicks == 2 && l.ch.activate != nil {
-			l.ch.activate(r.i)
+			l.ch.activate(i)
 		}
 	}
 	x.menuPress = func() {
-		if l.v.header == nil || !l.v.header(r.i) {
-			l.ch.menuPress(r.i)
+		i, ok := l.v.current(r)
+		switch {
+		case !ok:
+			e.menuGone = true
+		case l.v.header == nil || !l.v.header(i):
+			l.ch.menuPress(i)
 		}
 	}
 	if (l.ch.sel != nil || l.ch.set != nil) && !l.ownLook {
@@ -359,11 +480,55 @@ func (l *ListElement[T, K]) Overscan(n int) *ListElement[T, K] {
 	return l
 }
 
+// MadeWhileShown makes the rows of the items for which fn reports true
+// only while they show inside the scroll containers and clips around the
+// list, or are within a screen of it, rather than whenever they are in
+// its own view: costly rows of a list as high as its rows, or higher
+// than what shows of it, in a page that scrolls as a whole, as the cards
+// of an editor as tall as its text. Out of what shows, such a row takes
+// the height it had when last made, or the estimate. The list places its
+// rows again as the containers around it scroll by half a screen.
+func (l *ListElement[T, K]) MadeWhileShown(fn func(item T) bool) *ListElement[T, K] {
+	v := l.v
+	v.whileShown = func(i int) bool { return fn(v.at(i)) }
+	if v.coverFor == nil {
+		// Set here, so that apps without it do not link following what
+		// shows.
+		v.shownH = map[K]float32{}
+		var at Rect
+		follows := false
+		v.coverFor = func(top float32) {
+			e := v.e
+			if !follows {
+				follows = true
+				e.followShown(v.id, v, func(r Rect) bool {
+					if r.Empty() || at.Empty() {
+						return r.Empty() != at.Empty()
+					}
+					m := at.H / 2
+					return abs32(r.Y-at.Y) > m || abs32(r.Y+r.H-at.Y-at.H) > m
+				})
+			}
+			at = e.shownPart(v.id)
+			if at.Empty() {
+				v.cover = [2]float64{math.Inf(1), math.Inf(-1)}
+				return
+			}
+			// A screen beyond each edge of what shows: the rows are made
+			// before they come into it.
+			m := float64(at.H)
+			v.cover = [2]float64{float64(at.Y-top) - m, float64(at.Y+at.H-top) + m}
+		}
+	}
+	v.e.mark(v.id, dirtyWindow)
+	return l
+}
+
 // RowStyle styles the rows, over the list's own row style. Chosen rows
 // show the theme's accent over it while the list has the focus, and a
 // gray otherwise. Set it before the list shows.
-func (l *ListElement[T, K]) RowStyle(s Style) *ListElement[T, K] {
-	l.setRowStyle(l.rowStyle.With(s))
+func (l *ListElement[T, K]) RowStyle(s style.Attr) *ListElement[T, K] {
+	l.setRowStyle(style.Of(l.rowStyle, s))
 	return l
 }
 
@@ -386,7 +551,12 @@ func (l *ListElement[T, K]) Select(sel *Signal[K]) *ListElement[T, K] {
 	if l.ch.set == nil {
 		l.ch.selector = NewSelector[K](sel)
 	}
-	// Assistive technology sees a list choosing its rows.
+	// Choosing rows, it takes the focus, for the keys, unless another
+	// control keeps it (KeepFocus); and assistive technology sees a list
+	// choosing its rows.
+	if !l.c.e.x(l.id).keepFocusIn {
+		l.Focusable()
+	}
 	l.c.e.x(l.id).states |= platform.AccessSelectable
 	return l
 }
@@ -404,6 +574,9 @@ func (l *ListElement[T, K]) SelectMany(set *Set[K]) *ListElement[T, K] {
 		l.ch.sel = reactive.NewSignal(zero)
 	}
 	x := l.c.e.x(l.id)
+	if !x.keepFocusIn {
+		l.Focusable()
+	}
 	x.states |= platform.AccessSelectable | platform.AccessMultiselectable
 	return l
 }
@@ -415,6 +588,17 @@ func (l *ListElement[T, K]) SelectMany(set *Set[K]) *ListElement[T, K] {
 func (l *ListElement[T, K]) MenuKeepsSelection() *ListElement[T, K] {
 	l.ch.keepOnMenu = true
 	return l
+}
+
+// ExtendTo chooses the rows from the one Shift extends from to row i, as
+// a Shift-click on it does, and makes it the row the keys move from: for
+// keys of the app's own, as one that extends the choice to the last row.
+// It does nothing without SelectMany.
+func (l *ListElement[T, K]) ExtendTo(i int) {
+	if !l.Valid() || l.ch.set == nil || i < 0 || i >= l.ch.count() || l.v.header != nil && l.v.header(i) {
+		return
+	}
+	l.ch.extend(i, false)
 }
 
 // OnActivate runs fn with the item of a row double clicked, or chosen
@@ -434,7 +618,7 @@ func (l *ListElement[T, K]) OnActivate(fn func(item T)) *ListElement[T, K] {
 // motion, it scrolls at once.
 //
 //	list.ScrollTo(0, s.Start, ui.Smooth) // back to the top
-func (l *ListElement[T, K]) ScrollTo(i int, align style.Align, a ...Animation) {
+func (l *ListElement[T, K]) ScrollTo(i int, align style.Alignment, a ...Animation) {
 	if l.Valid() {
 		l.v.glideTo(i, align, a)
 	}
@@ -525,12 +709,28 @@ func (l *ListElement[T, K]) FollowEnd() *ListElement[T, K] {
 // FollowAnimation makes a list following its end (FollowEnd) glide to it
 // as rows are added or grow, as a says (Smooth, a spring or a curve),
 // rather than show it at once: what is added comes up from below, as chat
-// apps scroll. A glide on its way goes on from where it is as more comes,
-// and the user scrolling stops it. Where the desktop asks for less motion
+// apps scroll. The rows that stay show where they were in the frame the
+// rows change, and glide to their places from there, down as well as the
+// last row shrinks or goes, in a list its rows fit as Justify puts them.
+// A glide on its way goes on from where it is as more comes; the user
+// scrolling toward the end brings it nearer, and away stops it. Where the desktop asks for less motion
 // the end shows at once.
 func (l *ListElement[T, K]) FollowAnimation(a Animation) *ListElement[T, K] {
 	l.v.glide, l.v.glideFor = &a, 0
 	return l
+}
+
+// HoldPlace keeps a list following its end (FollowEnd) where it is in its
+// next layout, rather than following the end, as a fold opening in the
+// last message of a chat does, for the line clicked to stay under the
+// pointer: call it as the rows change. The list follows its end again
+// once it shows it, as when the user scrolls back to it.
+func (l *ListElement[T, K]) HoldPlace() {
+	if l.Valid() {
+		l.v.following, l.v.lagFrom = false, 0
+		// For the next layout, which follows on if nothing grew.
+		l.c.e.mark(l.id, dirtyWindow)
+	}
 }
 
 // AtEnd reports whether the list showed its end in its last frame: a
@@ -592,8 +792,8 @@ func (l *ListElement[T, K]) Header(fn func(item T) bool) *ListElement[T, K] {
 func (l *ListElement[T, K]) Visible() (first, last int) { return l.v.first, l.v.last }
 
 // Style sets the list's style, as Element.Style does.
-func (l *ListElement[T, K]) Style[V StyleValue](v V) *ListElement[T, K] {
-	l.Element.Style(v)
+func (l *ListElement[T, K]) Style(attrs ...style.Attr) *ListElement[T, K] {
+	l.Element.Style(attrs...)
 	return l
 }
 

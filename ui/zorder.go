@@ -2,7 +2,7 @@ package ui
 
 import "github.com/egoist/mygo/style"
 
-// The order siblings paint and take the pointer in (Style.ZIndex), and
+// The order siblings paint and take the pointer in (s.ZIndex), and
 // sticky elements (Position Sticky), which paint above their siblings in
 // the flow and move where the scroll containers around them hold them.
 //
@@ -18,7 +18,7 @@ type stickyRef struct {
 
 // noteOrder notes that the resolved style b of id orders it among its
 // siblings or makes it sticky.
-func (e *engine) noteOrder(id nodeID, b *Style) {
+func (e *engine) noteOrder(id nodeID, b *cstyle) {
 	if b.ZIndex == 0 && b.Position != style.Sticky {
 		return
 	}

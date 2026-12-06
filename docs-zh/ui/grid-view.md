@@ -8,10 +8,10 @@
 chosen := ui.NewSignal(photos.Peek()[0].ID)
 
 ui.GridView(photos, func(p Photo) int { return p.ID }, func(p Photo, r ui.ListRow) {
-	ui.Image(p.Thumb).Fit(ui.Contain).Style(ui.Style{Grow: 1, AlignSelf: s.Stretch})
-	ui.Text(p.Name).Style(ui.Style{NoWrap: true, FontSize: 12})
+	ui.Image(p.Thumb).Fit(ui.Contain).Style(s.Grow(1), s.AlignSelf(s.Stretch))
+	ui.Text(p.Name).Style(s.NoWrap(true), s.FontSize(12))
 }).CellSize(140, 120).Select(chosen).ItemLabel(func(p Photo) string { return p.Name }).
-	Label("Photos").Style(ui.Style{Grow: 1, Gap: 8})
+	Label("Photos").Style(s.Grow(1), s.Gap(8))
 ```
 
 `items` 是一个切片，也可以是返回切片的信号、记忆值（memo）或函数。`key` 为每个条目返回唯一的可比较键，`cell` 构建每个条目的内容，接收该条目和一个 `ui.ListRow`（`r.Index()`、`r.Selected()`、`r.Element()`）。
@@ -19,7 +19,7 @@ ui.GridView(photos, func(p Photo) int { return p.ID }, func(p Photo, r ui.ListRo
 ## 尺寸和滚动
 
 - `CellSize(minWidth, height)` 以 DIP 为单位设置单元格的最小宽度和固定行高（默认都是 `120`）。网格尺寸变化时重新计算列数，并让第一个可见条目保持在视图中。
-- `Style` 设置单元格之间的 `Gap`、`Padding`、`Grow` 或固定的 `Height`。网格视图需要一个有界的父元素（不要放在 `ScrollView` 中，那里它会按行数展开，最多 4,096）。
+- `Style` 设置单元格之间的 `s.Gap`、`s.Padding`、`s.Grow` 或固定的 `s.Height`。网格视图需要一个有界的父元素（不要放在 `ScrollView` 中，那里它会按行数展开，最多 4,096）。
 - `ScrollTo(i, align)` 滚动到条目 `i`，将其置于 `s.Start`、`s.Center`、`s.End`，或 `0`（滚动最少、刚好完整显示它）。
 
 ## 选择和键盘

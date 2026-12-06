@@ -3,9 +3,9 @@ package ui
 import (
 	"fmt"
 	"math"
-	"sync/atomic"
 
 	"github.com/egoist/mygo/internal/reactive"
+	sa "github.com/egoist/mygo/internal/styleattr"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
 )
@@ -74,11 +74,14 @@ type spanSource interface {
 // textStyle is the style a text node shows its text in: its own text
 // properties, then those its ancestors set, then the theme's.
 type textStyle struct {
-	ts        text.Style
-	color     style.Color
-	align     style.Align
-	maxLines  int
-	noWrap    bool
+	ts       text.Style
+	color    style.Color
+	align    style.Alignment
+	maxLines int
+	noWrap   bool
+	// single keeps the text on one line, cut, with no least width in a
+	// row (s.SingleLine); maxLines is then 1.
+	single    bool
 	lineH     float32
 	underline bool
 	strike    bool
@@ -87,21 +90,21 @@ type textStyle struct {
 	// background fills its lines (TextBackground); stroke and shadow are
 	// its glyphs' (TextStroke, TextShadow).
 	background style.Color
-	stroke     TextStroke
-	shadow     TextShadow
+	stroke     textStroke
+	shadow     textShadow
 	// selection and caret are the colors of its selection and of a text
 	// input's caret, unset for the theme's; placeholder that of an empty
 	// input's placeholder, and caretW its caret's width, 0 for 1.
 	selection, caret, placeholder style.Color
 	caretW                        float32
-	// balance, pretty and ellipsis are the element's own (Style.Balance,
+	// balance, pretty and ellipsis are the element's own (s.Balance,
 	// Pretty, Ellipsis).
 	balance, pretty bool
 	ellipsis        string
 }
 
 // lineDeco is how a text draws its underlines and strikethroughs, past
-// where and how the system's text stack puts them (Style.WavyUnderline,
+// where and how the system's text stack puts them (s.WavyUnderline,
 // DecorationColor…, or a Span's).
 type lineDeco struct {
 	wavy, dotted  bool
@@ -123,7 +126,10 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 	var fam string
 	var size, lh, fixed, ls, tab float32
 	var weight style.Weight
+	// The nearest element whose style sets a property gives it, a zero
+	// an attribute gave too: s.Italic(false) inside italics is upright.
 	var italic, famSet, colorSet, alignSet, linesSet, wrapSet, lhSet, waveSet bool
+	var italicSet, underSet, strikeSet, lsSet, tabSet bool
 	var lang, features string
 	for p := id; p != 0; p = e.n(p).parent {
 		if lang == "" {
@@ -142,36 +148,53 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 		if weight == 0 {
 			weight = s.FontWeight
 		}
-		italic = italic || s.Italic
+		if !italicSet && s.has(sa.UItalic) {
+			italic, italicSet = s.Italic, true
+		}
 		if !colorSet && s.TextColor.IsSet() {
 			out.color, colorSet = s.TextColor, true
 		}
 		if !lhSet && (s.LineHeight != 0 || s.FixedLineHeight != 0) {
 			lh, fixed, lhSet = s.LineHeight, s.FixedLineHeight, true
 		}
-		if ls == 0 {
-			ls = s.LetterSpacing
+		if !lsSet && s.has(sa.ULetterSpacing) {
+			ls, lsSet = s.LetterSpacing, true
 		}
 		if !alignSet && s.TextAlign != 0 {
 			out.align, alignSet = s.TextAlign, true
 		}
 		if p == id {
+			if !linesSet && s.SingleLine {
+				out.maxLines, out.single, linesSet = 1, true, true
+				if !s.has(sa.UNoWrap) {
+					// Cut on its line, whatever NoWrap it inherits.
+					wrapSet = true
+				}
+			}
 			if !linesSet && s.MaxLines != 0 {
 				out.maxLines, linesSet = s.MaxLines, true
 			}
 			out.balance, out.pretty, out.ellipsis = s.Balance, s.Pretty, s.Ellipsis
 		}
-		out.underline = out.underline || s.Underline
-		out.strike = out.strike || s.Strikethrough
-		if !wrapSet && s.NoWrap {
-			out.noWrap, wrapSet = true, true
+		if !underSet && s.has(sa.UUnderline) {
+			out.underline, underSet = s.Underline, true
+		}
+		if !strikeSet && s.has(sa.UStrikethrough) {
+			out.strike, strikeSet = s.Strikethrough, true
+		}
+		if !wrapSet && s.has(sa.UNoWrap) {
+			out.noWrap, wrapSet = s.NoWrap, true
 		}
 		e.inheritText(&out, s, &waveSet)
+		if !underSet && (s.WavyUnderline || s.DottedUnderline) {
+			// A wavy or dotted line is an underline.
+			out.underline, underSet = true, true
+		}
 		if features == "" {
 			features = s.FontFeatures
 		}
-		if tab == 0 {
-			tab = s.TabSize
+		if !tabSet && s.has(sa.UTabSize) {
+			tab, tabSet = s.TabSize, true
 		}
 	}
 	if fam == "" || size == 0 {
@@ -189,8 +212,8 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 	if fixed > 0 {
 		lh = fixed / size
 	}
-	if tab > 0 && !tabsUsed.Load() {
-		tabsUsed.Store(true)
+	if tab > 0 && !e.tabsUsed {
+		e.tabsUsed = true
 		e.text.UseTabSize()
 	}
 	out.ts = text.Style{Family: fam, Size: size, Weight: int(weight), Italic: italic, LineHeight: lh, LetterSpacing: ls, Lang: lang,
@@ -199,16 +222,11 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 	return out
 }
 
-// tabsUsed and prettyUsed say the text system was told to set tab stops
-// and keep last lines from holding a word alone, as the first text asked.
-var tabsUsed, prettyUsed atomic.Bool
-
 // inheritText takes the rarer text properties of s that out has not
 // taken from an element nearer the text.
-func (e *engine) inheritText(out *textStyle, s *Style, waveSet *bool) {
-	if !*waveSet && (s.WavyUnderline || s.DottedUnderline) {
+func (e *engine) inheritText(out *textStyle, s *cstyle, waveSet *bool) {
+	if !*waveSet && (s.has(sa.UWavyUnderline) || s.has(sa.UDottedUnderline)) {
 		out.lines.wavy, out.lines.dotted, *waveSet = s.WavyUnderline, s.DottedUnderline, true
-		out.underline = true
 	}
 	if !out.lines.color.IsSet() {
 		out.lines.color = s.DecorationColor
@@ -222,10 +240,10 @@ func (e *engine) inheritText(out *textStyle, s *Style, waveSet *bool) {
 	if !out.background.IsSet() {
 		out.background = s.TextBackground
 	}
-	if out.stroke == (TextStroke{}) {
+	if out.stroke == (textStroke{}) {
 		out.stroke = s.TextStroke
 	}
-	if out.shadow == (TextShadow{}) {
+	if out.shadow == (textShadow{}) {
 		out.shadow = s.TextShadow
 	}
 	if !out.selection.IsSet() {
@@ -249,11 +267,14 @@ func (e *engine) inheritText(out *textStyle, s *Style, waveSet *bool) {
 func (e *engine) setLanguage(tag string) {
 	e.text.SetLanguage(tag)
 	e.changed(e.localeSig)
+	e.tellLanguage(tag)
 	clear(e.tcache)
 	e.markAll(dirtyText | dirtyLayout | dirtyPaint)
 }
 
-// shape returns the layout of a text node at width (inf for none).
+// shape returns the layout of a text node at width (inf for none). A
+// layout on one line at its left, whole, is the same at any width it
+// fits, wider or narrower than the one it was laid out at.
 func (e *engine) shape(id nodeID, width float32) *text.Layout {
 	if e.inline != nil {
 		if e.n(id).first != 0 {
@@ -265,7 +286,7 @@ func (e *engine) shape(id nodeID, width float32) *text.Layout {
 		}
 	}
 	tc := &e.tcache[id]
-	if tc.ok && tc.l != nil && (tc.width == width || sameUnwrapped(tc.l) || tc.l.Width <= width && tc.width >= width && tc.l.Lines != nil && !tc.l.Truncated && len(tc.l.Lines) <= 1 && atLeft(tc.l)) {
+	if tc.ok && tc.l != nil && (tc.width == width || sameUnwrapped(tc.l) || tc.l.Width <= width && tc.l.Lines != nil && !tc.l.Truncated && len(tc.l.Lines) <= 1 && atLeft(tc.l)) {
 		return tc.l
 	}
 	p, ts := e.textParams(id, width)
@@ -283,14 +304,11 @@ func (e *engine) shape(id nodeID, width float32) *text.Layout {
 }
 
 // textWidest returns the width of the widest word of text id, which it
-// lays out no narrower than in a row (minWidth), rather than break a word.
-// A text that does not wrap, or that is cut, is cut where the row gives
-// it less room: its floor is 0.
+// lays out no narrower than in a row (minWidth), rather than break a word:
+// one MaxLines cuts too, as its words wrap before it is cut.
 func (e *engine) textWidest(id nodeID) float32 {
 	p, _ := e.textParams(id, 0.01)
-	if p.NoWrap || p.Ellipsis != "" || p.MaxLines > 0 {
-		return 0
-	}
+	p.MaxLines, p.Ellipsis, p.TruncateMiddle, p.TruncateStart = 0, "", false, false
 	key := widestWord{text: p.Text, spans: p.Spans, style: p.Style}
 	if m, ok := e.widest[id]; ok && m.text == key.text && m.spans == key.spans && m.style == key.style {
 		return m.w
@@ -303,7 +321,7 @@ func (e *engine) textWidest(id nodeID) float32 {
 	} else {
 		l = e.text.Layout(p)
 	}
-	key.w = float32(math.Ceil(float64(l.Width)))
+	key.w = l.Width
 	if e.widest == nil {
 		e.widest = map[nodeID]widestWord{}
 	}
@@ -325,8 +343,8 @@ func (e *engine) textParams(id nodeID, width float32) (text.Params, textStyle) {
 	ts := e.textStyleOf(id)
 	p := text.Params{Text: e.texts[id], Style: ts.ts, NoWrap: ts.noWrap, MaxLines: ts.maxLines,
 		Balance: ts.balance, Pretty: ts.pretty, Ellipsis: ts.ellipsis}
-	if p.Pretty && !prettyUsed.Load() {
-		prettyUsed.Store(true)
+	if p.Pretty && !e.prettyUsed {
+		e.prettyUsed = true
 		e.text.UsePretty()
 	}
 	if x := e.ext[id]; x != nil {
@@ -340,23 +358,31 @@ func (e *engine) textParams(id nodeID, width float32) (text.Params, textStyle) {
 		p.KeepSpaces = x.textCut&keepSpaces != 0
 	}
 	if width < inf {
-		p.Width = width
+		// No room is a width, the narrowest: a layout's 0 is none.
+		p.Width = max(width, 0.01)
 	}
 	// Right to left, Start is the right of the element whatever its text
 	// reads, as in CSS, AppKit and GTK; left to right, a paragraph starts
 	// where its text does.
 	p.RTL = e.rtlAt(id)
-	switch {
-	case ts.align == style.Center:
-		p.Align = text.Center
-	case ts.align == style.End && p.RTL:
-		p.Align = text.Left
-	case ts.align == style.End:
-		p.Align = text.End
-	case p.RTL:
-		p.Align = text.Right
-	}
+	p.Align = textAlign(ts.align, p.RTL)
 	return p, ts
+}
+
+// textAlign returns where a text aligned a lays out its lines, in an
+// element laid out right to left or not.
+func textAlign(a style.Alignment, rtl bool) text.Align {
+	switch {
+	case a == style.Center:
+		return text.Center
+	case a == style.End && rtl:
+		return text.Left
+	case a == style.End:
+		return text.End
+	case rtl:
+		return text.Right
+	}
+	return text.Start
 }
 
 // sameUnwrapped reports whether l, which wraps no line, lays out the

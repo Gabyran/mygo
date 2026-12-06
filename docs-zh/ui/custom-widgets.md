@@ -1,25 +1,25 @@
 # 自定义控件
 
-在 MyGo 中，自定义控件就是一个普通的 Go 函数：它创建保留的元素，用信号保存自己的状态，用 `ui.Style` 和 `style` 包（导入为 `s`）设置样式，并通过回调处理输入。它在挂载时运行一次，因此不需要 `Local` 存储，也不用费心安排元素的键。
+在 MyGo 中，自定义控件就是一个普通的 Go 函数：它创建保留的元素，用信号保存自己的状态，用 `style` 包（导入为 `s`）的属性设置样式，并通过回调处理输入。它在挂载时运行一次，因此不需要 `Local` 存储，也不用费心安排元素的键。
 
 ```go
-var spoilerBase = ui.Style{
-	Padding: s.Pad(2, 6),
-	Radius:  4,
-	Cursor:  s.CursorPointer,
-}
+var spoilerBase = s.Of(
+	s.Padding(2, 6),
+	s.Radius(4),
+	s.Cursor(s.CursorPointer),
+)
 
 // Spoiler hides text until clicked, or pressed with Enter or Space.
 func Spoiler(text string) ui.Element {
 	shown := ui.NewSignal(false)
 	return ui.Box().
 		BaseStyle(spoilerBase).
-		Style(func() ui.Style {
+		Style(s.Dynamic(func() s.Attr {
 			if shown.Get() {
-				return ui.Style{Background: s.Palette.Surface}
+				return s.Background(s.Palette.Surface)
 			}
-			return ui.Style{Background: s.Palette.Text}
-		}).
+			return s.Background(s.Palette.Text)
+		})).
 		Focusable().
 		Role(ui.RoleButton).
 		Label("Reveal spoiler").
@@ -30,7 +30,7 @@ func Spoiler(text string) ui.Element {
 }
 ```
 
-如果调用者应当能用 `.Style(...)` 覆盖控件默认外观中的字段，用 `Element.BaseStyle` 设置默认外观。`BaseStyle` 位于 `Style` 之下，与内置控件的样式一样；在 `Style` 之前调用它。
+如果调用者应当能用 `.Style(...)` 覆盖控件默认外观中的属性，用 `Element.BaseStyle` 设置默认外观。`BaseStyle` 位于 `Style` 之下，与内置控件的样式一样；在 `Style` 之前调用它。
 
 ## 副作用和清理
 
@@ -68,7 +68,7 @@ r ui.Rect))` 直接在元素的盒子中绘制。`Draw` 在绘制阶段运行，
 
 ```go
 func ProgressRing(progress *ui.Signal[float64]) ui.Element {
-	el := ui.Box().BaseStyle(ui.Style{Width: 32, Height: 32}).Role(ui.RoleProgress)
+	el := ui.Box().BaseStyle(s.Width(32), s.Height(32)).Role(ui.RoleProgress)
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		var ring ui.Path
 		ring.Circle(r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H)/2-2)
@@ -131,7 +131,9 @@ knob.Draw(func(p *ui.Painter, r ui.Rect) {
 })
 ```
 
-禁用的元素会淡化到其样式中 `Disabled` 的不透明度；`DimDisabled(false)` 让它保持不透明，供以自己的外观表示禁用的控件使用。
+以自己的外观（如边框）代替焦点环来表示键盘焦点的控件，关闭焦点环，并在样式中给出 `FocusVisible` 样式：`.FocusRing(false).Style(s.FocusVisible(s.BorderColor(s.Palette.Focus)))`。
+
+禁用的元素连同其内部的元素以一半的不透明度显示，除非它的 `Disabled` 样式自己设置了不透明度（主题的 `DisableAutoDimming` 对所有元素关闭这一点）；它内部的元素也被禁用，并应用它们的 `Disabled` 样式。`DimDisabled(false)` 让它保持不透明，供以自己的外观表示禁用的控件使用。
 
 ## 无外观的基础
 
@@ -139,7 +141,7 @@ knob.Draw(func(p *ui.Painter, r ui.Rect) {
 
 ```go
 ui.ButtonBase().Label("Close").OnClick(close).
-	Style(ui.Style{Padding: s.Pad(6), Radius: 6, Hover: &ui.Style{Background: s.Palette.SurfaceHover}}).
+	Style(s.Padding(6), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
 	Children(func() { ui.Icon(xmark) })
 ```
 
@@ -149,7 +151,7 @@ ui.ButtonBase().Label("Close").OnClick(close).
 |---|---|
 | `ButtonBase()` | 按钮 |
 | `CheckboxBase(checked)`、`CheckboxStateBase(state)`、`SwitchBase(on)` | 方框，打开时为 `Checked`；`CheckboxStateBase` 可以是混合状态（`CheckOff`、`CheckOn`、`CheckMixed`） |
-| `SliderBase(value, lo, hi)` | 滑块，由指针和按键设置；根据 `value` 绘制它 |
+| `SliderBase(value, lo, hi, options)` | 滑块，由指针和按键设置，横向或竖直向上（`SliderOptions{Orientation, Step, LargeStep}`）；根据 `value` 绘制它 |
 | `TextInputBase(value)`、`TextAreaBase(value)` | 文本框，编辑方式与 `TextInput` 和 `TextArea` 相同 |
 | `TabsBase(selected)` | `List`，以及每个标签页的 `Tab()` |
 | `SegmentedBase(selected)` | `Group`，以及每个分段的 `Segment()` |
@@ -159,7 +161,7 @@ ui.ButtonBase().Label("Close").OnClick(close).
 | `MenuBase(open)`、`ContextMenuBase(target, open)` | `Trigger`，以及带 `Item()`、`CheckItem(checked)`、`RadioItem(selected, value)`、`Separator()` 的 `Popup(fn)` |
 | `SelectBase(selected)` | `Trigger`，以及带 `Item(value)` 的 `Popup(fn)` |
 | `ComboboxBase(text)` | `Input`，以及带 `Item(value)` 和 `Empty(fn)` 的 `Popup(fn)`（见[组合框](combobox.md#无外观)） |
-| `PopoverBase(anchor, open, fn)`、`DialogBase(open, fn)`、`TooltipBase(anchor, text, fn)`、`ToastViewportBase(viewport, toast)` | 见[浮层](overlays.md#无外观的浮层) |
+| `PopoverBase(anchor, open, fn)`、`DialogBase(open, fn)`、`TooltipBase(anchor, text, fn)`、`PreviewCardBase(trigger, fn)`、`ToastViewportBase(viewport, toast)` | 见[浮层](overlays.md#无外观的浮层) |
 
 状态通过样式显示：选中的标签页、勾选的方框或选中的选项为 `Checked`，菜单或选择器中高亮的项为 `Focused`，组合框中高亮的选项为 `Checked`（焦点留在其文本框中），无法使用的为 `Disabled`。
 

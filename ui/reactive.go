@@ -5,6 +5,17 @@ import "github.com/egoist/mygo/internal/reactive"
 // Signal holds a value that the elements and memos reading it follow.
 // Get reads it, and subscribes what is being bound or computed; Set
 // changes it, waking what reads it, once per batch of changes.
+//
+// Its methods (go doc github.com/egoist/mygo/internal/reactive.Signal tells more):
+//
+//	Get() T                 the value, subscribing the binding, memo or effect running
+//	Peek() T                the value, subscribing nothing
+//	Set(v T)                changes the value, waking what reads it
+//	Update(fn func(T) T)    sets the value to what fn returns of it
+//	Notify()                wakes what reads it, for a value changed in place
+//	Any() any               the value as an any, read as Get reads it
+//	Format(f, verb)         prints it as its value: fmt.Sprintf("%d", count)
+//	OwnedWrite() *Signal[T] lets a component's body, a memo or an effect write it
 type Signal[T any] = reactive.Signal[T]
 
 // Memo is a value derived from signals and other memos, computed when
@@ -15,40 +26,91 @@ type Signal[T any] = reactive.Signal[T]
 // read changes, when it computes again. That is a value derived from
 // others that the user may edit: the text of a field seeded from the
 // document, or a selection that a new list resets.
+//
+// Its methods (go doc github.com/egoist/mygo/internal/reactive.Memo tells more):
+//
+//	Get() T          the value, computed if what it read changed, subscribing what runs
+//	Peek() T         the value, computed if needed, subscribing nothing
+//	Set(v T)         gives it a value of its own until what it read changes
+//	Any() any        the value as an any, read as Get reads it
+//	Format(f, verb)  prints it as its value
 type Memo[T any] = reactive.Memo[T]
 
-// Reader is a signal or a memo.
+// Reader is a signal or a memo, with their methods
+//
+//	Get() T   the value, subscribing what runs
+//	Peek() T  the value, subscribing nothing
 type Reader[T any] = reactive.Reader[T]
 
 // Selector tells many readers whether a source equals their key, waking
 // only those whose answer changed: when the selection of a list moves,
-// two rows change, not all of them.
+// two rows change, not all of them. Its method:
+//
+//	Is(k K) bool  whether the source equals k, subscribing to that answer alone
 type Selector[K comparable] = reactive.Selector[K]
+
+// Store holds a plain Go value, a struct, a slice of records or a
+// server's reply, whose parts readers follow one by one, as Solid 2's
+// stores. Update edits the value in place, as a draft, and then diffs the
+// data, never the views: the parts that readers asked for (Field, and the
+// rows ForStore keeps) are compared with what they last told, and only those
+// that changed wake their readers. Select derives a value from a part,
+// waking its readers only when the value changes.
+//
+//	st := ui.NewStore(Model{})
+//	st.Update(func(m *Model) { m.Todos = append(m.Todos, t) })
+//	ui.Textf("%d left", st.Select(func(m *Model) int { return left(m.Todos) }))
+//
+// A part tells that it changed by == when its type holds no pointer,
+// slice, map, interface, channel or func, and by == of what it points to
+// when it is a pointer to such a type; a part of any other type, as the
+// model itself, may have changed on every Update that reaches it, and its
+// Selects cut off by their values. Reads are tracked as a signal's: Get
+// and Selects in a component's body read once, and are reported in
+// development. A part that a view reads, changed outside Update through
+// a pointer or a slice a read handed out, is reported as the next Update
+// starts. See docs/ui/data.md.
+//
+// Its methods (go doc github.com/egoist/mygo/internal/reactive.Store tells more):
+//
+//	Get() T                       the value, subscribing what runs to it
+//	Peek() T                      the value, subscribing nothing
+//	Set(v T)                      replaces the value, as an Update assigning it
+//	Update(fn func(v *T))         edits the value in place, waking the readers of what changed
+//	Field[E](fn) *Store[E]        the store of a part of the value, which fn finds
+//	Select[V](fn) *Memo[V]        a memo of what fn derives, waking when it changes (==)
+//	SelectFunc[V](fn, equal)      Select for values == does not compare
+type Store[T any] = reactive.Store[T]
+
+// NewStore returns a store holding v.
+func NewStore[T any](v T) *Store[T] { return reactive.NewStore(v) }
+
+// Reconcile makes *dst hold src's entries in src's order, matched with
+// those of *dst by key, as Solid 2's reconcile(value, key): an entry whose
+// key was there keeps its identity, a pointer staying the one it was and
+// taking the new value only where it differs, so that what reads an
+// unchanged entry wakes for nothing. It is for data fetched again and
+// replaced wholesale, in a store's Update:
+//
+//	st.Update(func(m *Model) { ui.Reconcile(&m.Todos, fresh, todoID) })
+func Reconcile[E any, K comparable](dst *[]E, src []E, key func(E) K) {
+	reactive.Reconcile(dst, src, key)
+}
+
+// ReconcileByIndex is Reconcile matching entries by their position, as
+// Solid 2's reconcile(value, null): for data of a fixed shape that
+// changes in place, as a dashboard's.
+func ReconcileByIndex[E any](dst *[]E, src []E) { reactive.ReconcileByIndex(dst, src) }
 
 // NewSignal returns a signal holding v. Setting an equal value (==) wakes
 // nothing.
-//
-// Under mygo dev, a signal a view makes comes back with the value it had
-// as a change of the code restarts the app, while its type and where it
-// is made stay.
-func NewSignal[T comparable](v T) *Signal[T] {
-	s := reactive.NewSignal(v)
-	if devSignal != nil {
-		devSignal(s)
-	}
-	return s
-}
+func NewSignal[T comparable](v T) *Signal[T] { return reactive.NewSignal(v) }
 
 // NewSignalFunc returns a signal holding v, of a type == does not compare,
 // as a slice: Set wakes nothing when equal reports the values equal, and
-// with a nil equal every Set wakes what reads it. Under mygo dev, it
-// comes back as NewSignal's do.
+// with a nil equal every Set wakes what reads it.
 func NewSignalFunc[T any](v T, equal func(a, b T) bool) *Signal[T] {
-	s := reactive.NewSignalFunc(v, equal)
-	if devSignal != nil {
-		devSignal(s)
-	}
-	return s
+	return reactive.NewSignalFunc(v, equal)
 }
 
 // NewMemo returns a memo of fn, which lasts as long as the element or
@@ -75,15 +137,27 @@ func NewSelector[K comparable](src Reader[K]) *Selector[K] { return reactive.New
 // instead. Made in a window, fn runs with the window's context current
 // (Current).
 func Effect(fn func()) {
+	var e *reactive.Effect
 	if c := top; c != &outside {
-		reactive.NewEffect(func() {
+		e = reactive.NewEffect(func() {
 			defer c.enter()()
 			fn()
 		})
-		return
+	} else {
+		e = reactive.NewEffect(fn)
 	}
-	reactive.NewEffect(fn)
+	if reportStatic != nil && e.Static() {
+		reportStatic("an Effect")
+	}
 }
+
+// reportStatic, set in development builds (the inspector) and Tester, is
+// told of a Watch or Effect whose first run read no signal: it depends on
+// nothing, and nothing will run it again. what names it. Bindings of
+// element properties are not reported: a style that depends on a plain
+// value fixed as the element is made (if header { … }) is a function of
+// constants, and fine.
+var reportStatic func(what string)
 
 // Watch runs compute now and whenever what it reads changes, and apply
 // with compute's value and the one before it, now and whenever the value
@@ -109,17 +183,21 @@ func WatchFunc[T any](compute func() T, apply func(v, prev T), equal func(a, b T
 }
 
 func watch[T any](compute func() T, apply func(v, prev T), equal func(a, b T) bool) {
+	var w *reactive.Watch[T]
 	if c := top; c != &outside {
-		reactive.NewWatch(func() T {
+		w = reactive.NewWatch(func() T {
 			defer c.enter()()
 			return compute()
 		}, func(v, prev T) {
 			defer c.enter()()
 			apply(v, prev)
 		}, equal)
-		return
+	} else {
+		w = reactive.NewWatch(compute, apply, equal)
 	}
-	reactive.NewWatch(compute, apply, equal)
+	if reportStatic != nil && w.Static() {
+		reportStatic("a Watch")
+	}
 }
 
 // Untrack runs fn without following what it reads.
@@ -181,12 +259,6 @@ type FloatValue interface {
 	~float32 | ~float64 | ~int | func() float64 | *Signal[float64] | *Memo[float64] | *Async[float64]
 }
 
-// StyleValue is what Style takes: a Style, a function returning one, or a
-// signal, memo or Async of one.
-type StyleValue interface {
-	Style | func() Style | *Signal[Style] | *Memo[Style] | *Async[Style]
-}
-
 // bindValue calls set with v's value now and whenever it changes. A plain
 // value makes no binding.
 func bindValue[T comparable](v any, set func(T)) {
@@ -221,6 +293,14 @@ func untracked(fn func()) {
 func bindString[V StringValue](v V, set func(string)) {
 	switch x := any(v).(type) {
 	case string:
+		// A message a body said: in a binding saying it again as the
+		// app's language changes.
+		if sayAgain != nil {
+			if say := sayAgain(x); say != nil {
+				reactive.Bind(say, set)
+				return
+			}
+		}
 		set(x)
 	case func() string, *Signal[string], *Memo[string]:
 		bindValue(x, set)

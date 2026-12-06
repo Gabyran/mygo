@@ -13,6 +13,10 @@ import (
 func (ed *editor) pointer(ev ui.PointerEvent) {
 	switch ev.Kind {
 	case ui.PointerPress:
+		// The editor placed the caret for this press: a block's
+		// OnPressInside, which runs after it, leaves it there.
+		ed.pressTaken = true
+		ed.c.Post(func() { ed.pressTaken = false })
 		ed.press(ev)
 	case ui.PointerMove:
 		ed.drag(ev)
@@ -192,7 +196,7 @@ func (ed *editor) linkAt(p ui.Point, i int) string {
 // PointerCursor returns the pointer's shape at (x, y) in the editor: a
 // hand over a link, an arrow over a task's box, the editor's I-beam
 // elsewhere.
-func (ed *editor) PointerCursor(x, y float32) style.Cursor {
+func (ed *editor) PointerCursor(x, y float32) style.CursorShape {
 	b := ed.el.Bounds()
 	p := ui.Point{X: b.X + x, Y: b.Y + y}
 	if _, ok := ed.taskBox(p); ok {
@@ -435,7 +439,7 @@ func (ed *editor) key(k ui.KeyEvent) bool {
 		// A key the element of a block let go: Escape brings the focus
 		// back to the text, and the others are not the text's.
 		if k.Key == ui.KeyEscape && k.Mods == 0 {
-			ed.el.Focus()
+			ed.backToText()
 			return true
 		}
 		return false
@@ -696,17 +700,65 @@ func (ed *editor) keyDown(key ui.Key, mods ui.Modifiers) bool {
 }
 
 // focusBlock gives the focus to the element of the block the caret is
-// on, as Enter does to a card, and reports whether there was one.
+// on, as Enter does to a card, and reports whether there was one: the
+// caret on the attachment itself, with no selection, so that Return
+// after it makes a new paragraph, and one with a selection deletes it.
 func (ed *editor) focusBlock() bool {
-	if a, z := ed.selection(); a != z && z-a != 1 {
+	if a, z := ed.selection(); a != z {
 		return false
 	}
-	pv := ed.rows[seqAt(ed.text.seq(), ed.caretPara()).id]
+	p := ed.caretPara()
+	if ed.caret != ed.text.paraStart(p) {
+		return false
+	}
+	pv := ed.rows[seqAt(ed.text.seq(), p).id]
 	if pv == nil || !pv.block || !pv.blockEl.Valid() {
 		return false
 	}
 	pv.blockEl.Focus()
 	return true
+}
+
+// backToText brings the focus back from the element of a block to the
+// text, with the caret on the block's attachment, as Escape pressed in
+// the element does.
+func (ed *editor) backToText() {
+	ed.sync()
+	for id, pv := range ed.rows {
+		if pv.block && pv.blockEl.Valid() && pv.blockEl.FocusWithin() {
+			if i, ok := ed.index(id); ok {
+				at := ed.text.paraStart(i)
+				ed.selectQuietly(at)
+			}
+			break
+		}
+	}
+	ed.el.Focus()
+}
+
+// pressBlock brings the caret to the attachment of block id as the
+// element of the block is pressed, without scrolling the text: the press
+// is the element's, as a button's.
+func (ed *editor) pressBlock(id uint64) {
+	if ed.pressTaken {
+		// The press was on the room beside the element, which the
+		// editor took and put the caret by.
+		return
+	}
+	ed.sync()
+	i, ok := ed.index(id)
+	if !ok || blockAttachment(seqAt(ed.text.seq(), i)) == nil {
+		return
+	}
+	ed.commitCompose()
+	ed.hasDesired = false
+	ed.selectQuietly(ed.text.paraStart(i))
+}
+
+// selectQuietly puts the caret at i, as the user did, without scrolling
+// it into view.
+func (ed *editor) selectQuietly(i int) {
+	ed.selectRange(i, i, text.Downstream, false)
 }
 
 // visualFrom returns the grapheme's edge after i (dir > 0) or before it

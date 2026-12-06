@@ -206,6 +206,12 @@ func attachInspector(h *windowHost) {
 	if reactive.WriteInOwnedScope == nil {
 		reactive.WriteInOwnedScope = inspectOwnedWrite
 	}
+	if reactive.StoreWrittenOutside == nil {
+		reactive.StoreWrittenOutside = inspectStoreWrite
+	}
+	if reportStatic == nil {
+		reportStatic = inspectStatic
+	}
 }
 
 func newInspector(e *engine) *inspector {
@@ -256,7 +262,7 @@ func (in *inspector) show() {
 	in.panel = &layer{flags: layerFill | layerTop | layerWindow | layerUncounted}
 	e.ctx.pushLayer(in.panel, func(root Element) {
 		// At the right, or along the bottom of a phone.
-		root.baseStyle(Style{Align: style.End, Justify: style.End})
+		root.baseStyle(style.Align(style.End), style.Justify(style.End))
 		in.buildPanel()
 	})
 	in.panel.panel = in.panelEl.id
@@ -274,7 +280,7 @@ func (in *inspector) close() {
 	in.picking.Set(false)
 	in.hovered = 0
 	edits, forced := in.edits, in.forcedOn
-	in.edits, in.editOrder, in.forcedOn, in.layoutOn = nil, nil, nil, nil
+	in.edits, in.editOrder, in.forcedOn, in.layoutOn, in.tracks = nil, nil, nil, nil, nil
 	for id, ed := range edits {
 		if e.alive(id, ed.gen) {
 			e.setStyle(id, ed.orig)
@@ -283,6 +289,7 @@ func (in *inspector) close() {
 	for id := range forced {
 		if e.alive(id, e.n(id).gen) {
 			e.restyle(id)
+			e.mark(id, dirtyPaint)
 		}
 	}
 	e.popLayer(in.panel)
@@ -787,6 +794,7 @@ var inspStates = [...]struct {
 	{":disabled", stateDisabled},
 	{":checked", stateChecked},
 	{":invalid", stateInvalid},
+	{":focus-within", stateFocusWithin},
 }
 
 func forcedNames(f uint8) string {
@@ -821,6 +829,8 @@ func (in *inspector) toggleForced(id nodeID, states uint8) {
 		delete(in.forcedOn, id)
 	}
 	in.e.restyle(id)
+	// Its focus ring, which no style says, shows or goes.
+	in.e.mark(id, dirtyPaint)
 	in.refresh()
 }
 
@@ -881,6 +891,15 @@ func (in *inspector) setEdits(id nodeID, list []inspEdit) {
 		in.edits = map[nodeID]*inspEdits{}
 	}
 	ed := in.edits[id]
+	if len(list) == 0 {
+		// No change left: the element is the view's again.
+		if ed != nil {
+			delete(in.edits, id)
+			in.editOrder = slices.DeleteFunc(in.editOrder, func(x nodeID) bool { return x == id })
+			e.setStyle(id, ed.orig)
+		}
+		return
+	}
 	if ed == nil {
 		ed = &inspEdits{gen: e.n(id).gen, orig: e.n(id).style}
 		in.edits[id] = ed
@@ -891,20 +910,59 @@ func (in *inspector) setEdits(id nodeID, list []inspEdit) {
 	e.setStyle(id, ed.orig)
 }
 
-// edit sets the field of sub of id's style to value, or turns it off.
+// edit sets the field of sub of id's style to value, or turns it off. A
+// field turned on again, or set back to what the view gives it, is no
+// change any more.
 func (in *inspector) edit(id nodeID, sub, field int, value string, off bool) {
+	e := in.e
+	var list []inspEdit
+	orig := e.n(id).style
+	if ed := in.edits[id]; ed != nil {
+		list = slices.Clone(ed.list)
+		orig = ed.orig
+	}
+	i := slices.IndexFunc(list, func(x inspEdit) bool { return x.sub == sub && x.field == field })
+	x := inspEdit{sub: sub, field: field, value: value, off: off}
+	switch {
+	case in.unchanged(orig, x) && i >= 0:
+		list = slices.Delete(list, i, i+1)
+	case in.unchanged(orig, x):
+	case i >= 0:
+		list[i] = x
+	default:
+		list = append(list, x)
+	}
+	in.setEdits(id, list)
+}
+
+// addUnknown notes name: value typed as a field of sub of id's style,
+// which Style has not: the Styles tab shows it, marked.
+func (in *inspector) addUnknown(id nodeID, sub int, name, value string) {
 	var list []inspEdit
 	if ed := in.edits[id]; ed != nil {
 		list = slices.Clone(ed.list)
 	}
-	i := slices.IndexFunc(list, func(x inspEdit) bool { return x.sub == sub && x.field == field })
-	x := inspEdit{sub: sub, field: field, value: value, off: off}
-	if i >= 0 {
+	x := inspEdit{sub: sub, field: -1, name: name, value: value}
+	if i := slices.IndexFunc(list, func(y inspEdit) bool { return y.sub == sub && y.field < 0 && y.name == name }); i >= 0 {
 		list[i] = x
 	} else {
 		list = append(list, x)
 	}
 	in.setEdits(id, list)
+}
+
+// unchanged reports whether x leaves a field of the style orig as it is:
+// turns off one it does not set, or sets one to the value it has.
+func (in *inspector) unchanged(orig uint32, x inspEdit) bool {
+	s := in.e.styles.get(orig)
+	if x.sub != inspOwn {
+		s = *subStyle(s, x.sub)
+	}
+	if x.field < 0 || s == nil {
+		return x.off && s == nil
+	}
+	v, has := styleFields[x.field].get(s)
+	return x.off && !has || !x.off && has && v == strings.TrimSpace(x.value)
 }
 
 // resetEdits drops every change of the Styles tab.
@@ -961,6 +1019,25 @@ var inspOwnedWrites struct {
 
 // inspectOwnedWrite notes, and logs once, a signal written while a
 // component's body, a memo or an effect ran.
+// inspectStoreWrite logs where an Update found a part of its store
+// that a view reads changed with no Update, and lists it with the writes
+// in owned scopes.
+func inspectStoreWrite() {
+	at := untrackedAt()
+	if at == "" {
+		return
+	}
+	u := &inspOwnedWrites
+	if u.seen == nil {
+		u.seen = map[string]int{}
+	}
+	if u.seen[at] == 0 {
+		u.order = append(u.order, at)
+		log.Printf("mygo: the Update of a store at %s found a part that a view reads changed outside Update, which told no one: write stores only in Update, and never through what Get, Peek or Select handed out", at)
+	}
+	u.seen[at]++
+}
+
 func inspectOwnedWrite() {
 	at := untrackedAt()
 	if at == "" {
@@ -977,6 +1054,31 @@ func inspectOwnedWrite() {
 	u.seen[at]++
 }
 
+// inspStatic are the places that made a Watch or Effect reading no
+// signal, in windows: each once, in order.
+var inspStatic struct {
+	seen  map[string]bool
+	order []string
+}
+
+// inspectStatic notes, and logs once, a Watch or Effect whose first run
+// read no signal.
+func inspectStatic(what string) {
+	at := untrackedAt()
+	if at == "" {
+		return
+	}
+	u := &inspStatic
+	if u.seen == nil {
+		u.seen = map[string]bool{}
+	}
+	if !u.seen[at] {
+		u.seen[at] = true
+		u.order = append(u.order, at)
+		log.Printf("mygo: %s makes %s whose first run read no signal: it depends on nothing, so it never runs again (a compute that returns early on a plain Go value before reading a signal never sees that signal: read the signal first, or keep the value in a signal)", at, what)
+	}
+}
+
 // listIssues returns what the Issues tab lists.
 func (in *inspector) listIssues() []string {
 	var out []string
@@ -991,6 +1093,11 @@ func (in *inspector) listIssues() []string {
 	}
 	for _, at := range inspOwnedWrites.order {
 		if s := "A signal is written at " + at + " while a component's body, a memo or an effect runs, which should only read."; !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	for _, at := range inspStatic.order {
+		if s := "A Watch or Effect made at " + at + " read no signal in its first run: it depends on nothing, so it never runs again."; !slices.Contains(out, s) {
 			out = append(out, s)
 		}
 	}
@@ -1168,20 +1275,58 @@ func roleName(r AccessRole) string {
 		return "Deletion"
 	case platform.RoleInsertion:
 		return "Insertion"
+	case platform.RoleToggleButton:
+		return "ToggleButton"
+	case platform.RoleColorWell:
+		return "ColorWell"
+	case platform.RoleMenuBar:
+		return "MenuBar"
+	case platform.RoleHeading:
+		return "Heading"
+	case platform.RoleRegion:
+		return "Region"
+	case platform.RoleLog:
+		return "Log"
+	case platform.RoleTimer:
+		return "Timer"
+	case platform.RoleAlert:
+		return "Alert"
+	case platform.RoleRowHeader:
+		return "RowHeader"
+	case platform.RoleSearch:
+		return "Search"
+	case platform.RoleArticle:
+		return "Article"
+	case platform.RoleTreeGrid:
+		return "TreeGrid"
+	case platform.RoleMain:
+		return "Main"
+	case platform.RoleBanner:
+		return "Banner"
+	case platform.RoleContentInfo:
+		return "ContentInfo"
+	case platform.RoleComplementary:
+		return "Complementary"
+	case platform.RoleForm:
+		return "Form"
 	}
 	return ""
 }
 
 // inspTracks is where a grid's tracks went as it was last laid out, from
-// its box's origin: the lines its layout overlay draws.
+// its box's origin: the lines its layout overlay draws, from the left as
+// they paint, which right to left (rtl) are the last first.
 type inspTracks struct {
 	gen        uint32
 	cols, rows [][2]float32 // start and size
 	w, h       float32
+	rtl        bool
 }
 
-// gridTracks keeps where grid id's tracks went, for its overlay.
-func (in *inspector) gridTracks(id nodeID, x0, y0 float32, r gridlayout.Result) {
+// gridTracks keeps where grid id's tracks went, for its overlay: right to
+// left, its columns mirrored across its content box, w wide, as its
+// children are.
+func (in *inspector) gridTracks(id nodeID, x0, y0, w float32, rtl bool, r gridlayout.Result) {
 	if in.tracks == nil {
 		in.tracks = map[nodeID]*inspTracks{}
 	}
@@ -1192,8 +1337,15 @@ func (in *inspector) gridTracks(id nodeID, x0, y0 float32, r gridlayout.Result) 
 	}
 	t.gen = in.e.n(id).gen
 	t.cols, t.rows = t.cols[:0], t.rows[:0]
+	t.rtl = rtl
 	for i, at := range r.ColAt {
+		if rtl {
+			at = w - at - r.Cols[i]
+		}
 		t.cols = append(t.cols, [2]float32{x0 + at, r.Cols[i]})
+	}
+	if rtl {
+		slices.Reverse(t.cols)
 	}
 	for i, at := range r.RowAt {
 		t.rows = append(t.rows, [2]float32{y0 + at, r.Rows[i]})

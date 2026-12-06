@@ -151,12 +151,34 @@ func TestDemosWork(t *testing.T) {
 	if !tt.HasText("Pro: $12 a month") {
 		t.Errorf("select: %q", tt.Texts())
 	}
+	tt.Click("Labels")
+	tt.Click("Feature")
+	tt.Click("Bug")
+	if !tt.HasText("Showing issues labeled Docs or Feature") || !tt.HasText("Docs, Feature") {
+		t.Errorf("select, labels: %q", tt.Texts())
+	}
 
 	tt = demoTester("rating")
 	tt.Focus("Rating")
 	tt.Key(0, ui.KeyRight)
 	if !tt.HasText("Rated 4 of 5") {
 		t.Errorf("rating: %q", tt.Texts())
+	}
+
+	tt = demoTester("scrub-area")
+	if r, ok := tt.Find("W"); !ok {
+		t.Error("scrub-area: no W")
+	} else {
+		at := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+		tt.PressButton(at, 0, 1)
+		tt.MoveTo(ui.Point{X: at.X + 20, Y: at.Y})
+		if !tt.HasText("Scrubbing: 330 × 240") {
+			t.Errorf("scrub-area, scrubbing: %q", tt.Texts())
+		}
+		tt.ReleaseButton(ui.Point{X: at.X + 20, Y: at.Y}, 0)
+		if !tt.HasText("330 × 240. Drag") {
+			t.Errorf("scrub-area: %q", tt.Texts())
+		}
 	}
 
 	tt = demoTester("dialog")
@@ -166,6 +188,14 @@ func TestDemosWork(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	if !tt.HasText("The folder is “Work”") {
 		t.Errorf("dialog: %q", tt.Texts())
+	}
+
+	// The card shows as the page opens; its button takes clicks.
+	tt = demoTester("preview-card")
+	tt.Frame()
+	tt.Click("Follow")
+	if !tt.HasText("Ada Lovelace") || !tt.HasText("Following @ada") {
+		t.Errorf("preview-card: %q", tt.Texts())
 	}
 
 	tt = demoTester("list")
@@ -184,6 +214,25 @@ func TestDemosWork(t *testing.T) {
 	tt.Click("Back")
 	if !tt.HasText("Groceries") {
 		t.Errorf("history-buttons after Back: %q", tt.Texts())
+	}
+
+	// The notes are a store: a note's row stays as it changes.
+	tt = demoTester("context-menu")
+	if err := tt.RightClick("Groceries"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("Move to", "Archive"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Archive") || !tt.HasText("Moved Groceries to Archive") {
+		t.Errorf("context-menu after Move to: %q", tt.Texts())
+	}
+	tt.RightClick("Meeting notes")
+	tt.ChooseMenuItem("Delete")
+	tt.Frame()
+	if tt.HasExactText("Meeting notes") || !tt.HasText("Groceries") {
+		t.Errorf("context-menu after Delete: %q", tt.Texts())
 	}
 
 	tt = demoTester("markdown")

@@ -7,7 +7,7 @@ read it run again and set their elements, and MyGo lays out and paints
 only what they changed.
 
 ```go
-var list = ui.Style{Width: s.Fill, Padding: s.Pad(16), Gap: 8}
+var list = s.Of(s.Width(s.Fill), s.Padding(16), s.Gap(8))
 
 // todos is a component: a plain function making elements.
 func todos() {
@@ -50,10 +50,14 @@ your app's.
 `ui.Box`, `ui.Column`, `ui.Row`, `ui.Text` and every widget make an
 element and put it in the current parent: the element whose `Children`
 function is running, or the window's root as the view starts. `Children`
-runs its function once, at once:
+runs its function once, at once, and adds what it makes after what the
+element holds already: called twice, the second call's elements follow
+the first's, and on a widget with content of its own, as
+`ui.Button("Save")`, they follow its label (give the button an empty
+label to make all of its content):
 
 ```go
-ui.Row().Style(ui.Style{Gap: 8}).Children(func() {
+ui.Row().Style(s.Gap(8)).Children(func() {
 	ui.Text("Name")
 	ui.TextInput(name)
 })
@@ -64,8 +68,8 @@ go. It takes what it needs as arguments, and no context:
 
 ```go
 func field(label string, value *ui.Signal[string]) {
-	ui.Column().Style(ui.Style{Gap: 4}).Children(func() {
-		ui.Text(label).Style(ui.Style{FontSize: 12, TextColor: s.Palette.TextMuted})
+	ui.Column().Style(s.Gap(4)).Children(func() {
+		ui.Text(label).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		ui.TextInput(value).Label(label)
 	})
 }
@@ -123,6 +127,28 @@ func settingsPane(st *Settings) {
 }
 ```
 
+State that is a plain Go value, a struct or a slice of records, or a
+server's reply replaced wholesale, goes in a **store**. `Update` edits
+the value as a draft, and the store then wakes only the readers of the
+parts that changed; `Select` derives a value from it, as a memo:
+
+```go
+type Todo struct {
+	ID    int
+	Title string
+	Done  bool
+}
+
+type Model struct{ Todos []Todo }
+
+st := ui.NewStore(Model{})
+st.Update(func(m *Model) { m.Todos = append(m.Todos, Todo{ID: 1, Title: "Milk"}) })
+ui.Textf("%d to do", st.Select(func(m *Model) int { return len(m.Todos) }))
+```
+
+See [Stores](data.md#stores) for how a store tells what changed, and
+how `ui.ForStore` keeps its rows over one.
+
 `ui.NewMemo` derives a value from signals and keeps it until they change.
 It is computed when first read, and readers of a memo wake only when its
 value changes:
@@ -170,16 +196,17 @@ value with the last: an unchanged value changes nothing; a changed one
 marks only what it affects, as a text shaped again or an element painted
 again.
 
-Styles bind the same way: `Style` takes a `ui.Style` or a function giving
-one, compared field by field, so that a change of color only paints:
+Styles bind the same way: an attribute takes a value or a function giving
+one, one binding each, so that a change of color only paints; `s.Dynamic`
+gives attributes from Go that runs again:
 
 ```go
-ui.Box().Style(func() ui.Style {
+ui.Box().Style(s.Dynamic(func() s.Attr {
 	if online.Get() {
-		return dot.With(ui.Style{Background: s.Palette.Success})
+		return s.Of(dot, s.Background(s.Palette.Success))
 	}
 	return dot
-})
+}))
 ```
 
 ## Read once, or followed
@@ -229,9 +256,29 @@ ui.For(files, func(f File) string { return f.Path }, func(f File) {
 })
 ```
 
-A row whose item changed under the same key is made anew. To change only
-what shows a part of an item, keep that part in a signal of its own, as a
-to-do's `Done`, and let the row bind it:
+A row is given its item as a value, so a row whose item changed under
+the same key is made anew: changed as `==` says, or `reflect.DeepEqual`
+for items `==` can't compare, as a struct holding a slice, so an item
+equal to the one before keeps its row. **`ui.ForStore`** keeps the row
+instead: its rows are given the item's **store**, as Solid 2's `For`
+with a key function gives the item as an accessor, and follow their
+items while their keys stay. Only the bindings reading what changed
+run, and the focus, a caret or a scroll position inside the row stay.
+`Select` reads one part of the item:
+
+```go
+ui.ForStore(todos, func(t Todo) int { return t.ID }, func(t *ui.Store[Todo]) {
+	ui.Row().Children(func() {
+		ui.Text(t.Select(func(t *Todo) string { return t.Title }))
+		ui.TextInput(ui.NewSignal("")).Label("Note") // keeps what was typed
+	})
+})
+```
+
+Over a [store](data.md#stores) of a slice, the row's store is the
+store's element, and its `Update` writes the item there. Signals in the
+items of a `For` work too: keep the part that changes, as a to-do's
+`Done`, in a signal of its own, and let the row bind it:
 
 ```go
 type Todo struct {
@@ -258,7 +305,7 @@ ui.Dynamic(func() {
 	case "loading":
 		ui.Text("Loading…")
 	case "error":
-		ui.Text("Could not load").Style(ui.Style{TextColor: s.Palette.Danger})
+		ui.Text("Could not load").Style(s.TextColor(s.Palette.Danger))
 	default:
 		ui.Text("Ready")
 	}
@@ -266,7 +313,29 @@ ui.Dynamic(func() {
 ```
 
 Keep a `Dynamic` small: everything it made goes and is made again on
-each change.
+each change. *Every* signal its function reads is such a change, the
+ones read only to make the elements inside too: a window's size read for
+an `Enter` pose remakes the whole part on each resize, and what showed
+plays its `Exit` beside the new copy. Read such values in bindings
+(`s.Width(func() s.Length {...})`, `ui.Text(sig)`), or use
+`ui.DynamicOn`, which follows only a key and makes its elements anew when
+that changes:
+
+```go
+ui.DynamicOn(page.Get, func(p Page) {
+	size := ui.Current().Size().Peek() // read once, remakes nothing
+	switch p {
+	case Home:
+		homeView(size)
+	case Settings:
+		settingsView(size)
+	}
+})
+```
+
+Its function runs as a view's body does: a signal it reads with `Get`
+is reported as read untracked in development, as it never makes the
+elements anew. Read it with `Peek`, or bind it.
 
 ## Events and handlers
 
@@ -329,12 +398,12 @@ whose answer changed:
 selected := ui.NewSignal(0)
 isSelected := ui.NewSelector(selected)
 ui.For(rows, func(r Row) int { return r.ID }, func(r Row) {
-	ui.Text(r.Name).Style(func() ui.Style {
+	ui.Text(r.Name).Style(s.Dynamic(func() s.Attr {
 		if isSelected.Is(r.ID) {
 			return selectedRow
 		}
 		return plainRow
-	}).OnClick(func() { selected.Set(r.ID) })
+	})).OnClick(func() { selected.Set(r.ID) })
 })
 ```
 
@@ -398,11 +467,8 @@ change runs before the next frame, so a burst of them paints once.
 ## Development
 
 `mygo dev` rebuilds and restarts the app as its files change, keeping the
-windows' places, scroll positions, routers' pages (with the pages of
-layouts' `Route.View`s) and the values of the signals views make: a
-signal comes back where the same function makes it in the same element,
-while its type stays, and a value larger than 64 KB, as thousands of
-samples, starts as made. `mygo.KeepState` keeps the app's own state. The
+windows' places; views start again as made. `mygo.KeepState` keeps the
+app's own state across restarts. The
 [inspector](inspector.md) shows the tree of elements, their styles, the
 work each frame does, and signals read once. See
 [Performance](performance.md) for what a change costs.

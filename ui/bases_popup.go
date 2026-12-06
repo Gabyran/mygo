@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
 
@@ -42,6 +43,18 @@ type popupBase struct {
 	parent, sub *popupBase
 	last        Point
 	aimCancel   func()
+	// round makes Up and Down go round from one end to the other, as a
+	// menu's do; a select's stop at its ends.
+	round bool
+	// tabMoves says Tab, closing the popup, moves on from its trigger, as
+	// from a select's; a menu's gives the focus back to its button.
+	tabMoves bool
+	// stays keeps the popup open as an item is chosen, as a select
+	// choosing several does.
+	stays bool
+	// groups are the groups of items made in the popup (MenuParts.Group),
+	// which the keys take as one stop each.
+	groups []nodeID
 }
 
 type popupItem struct {
@@ -53,7 +66,9 @@ type popupItem struct {
 
 func newPopup(c *Context, open *Signal[bool]) *popupBase {
 	p := &popupBase{c: c, e: c.e, open: open}
-	p.l = layer{flags: layerOutside | layerSwallow | layerEscape, dismiss: func() { open.Set(false) }}
+	// A press outside closes it and goes on to what it is on, as a press
+	// outside a menu did before 1.0.
+	p.l = layer{flags: layerOutside | layerEscape, dismiss: func() { open.Set(false) }}
 	return p
 }
 
@@ -116,6 +131,17 @@ func (p *popupBase) popup(role AccessRole, fn func(panel Element), place []Place
 		p.items, p.unsorted = p.items[:0], false
 		p.typed, p.rest, p.last = "", e.pointer, e.pointer
 		panel.Role(role).Focusable().OnKey(p.key)
+		if trig := p.trigger; trig != 0 && p.parent != nil {
+			// A submenu is named to assistive technology by its item,
+			// unless the app names it.
+			panel.Access(func(n *platform.AccessNode) {
+				if n.Label == "" && e.n(trig).flags&flagRemoved == 0 {
+					if n.Label = e.x(trig).label; n.Label == "" {
+						n.Label = e.innerText(trig)
+					}
+				}
+			})
+		}
 		fn(panel)
 		p.panel = panel.id
 		OnCleanup(func() {
@@ -127,18 +153,25 @@ func (p *popupBase) popup(role AccessRole, fn func(panel Element), place []Place
 		})
 		to := nodeID(0)
 		if p.chosen != nil {
+			// The first chosen, in the order they show.
 			for _, it := range p.items {
 				if p.chosen(it.id) {
 					to = it.id
+					break
 				}
 			}
+		}
+		if to != 0 && e.n(to).flags&flagDisabled != 0 {
+			// The choice can't be chosen: the first that can takes the
+			// focus.
+			to = p.edge(1)
 		}
 		switch {
 		case to != 0:
 		case p.start > 0:
-			to = p.step(-1, 1)
+			to = p.edge(1)
 		case p.start < 0:
-			to = p.step(len(p.items), -1)
+			to = p.edge(-1)
 		}
 		if to == 0 {
 			to = panel.id
@@ -181,7 +214,7 @@ func (p *popupBase) openSub(sub *popupBase, keys bool) {
 	if sub.open.Peek() {
 		if keys {
 			sub.sort() // its items as they are now, made or gone since
-			if to := sub.step(-1, 1); to != 0 {
+			if to := sub.edge(1); to != 0 {
 				p.e.setFocus(to, true)
 			}
 		}
@@ -252,7 +285,7 @@ func (p *popupBase) stopAim() {
 // makes it, and leaves the popup's items as it goes.
 func (p *popupBase) item(role AccessRole, choose func()) Element {
 	c := here()
-	el := c.add(kindBox).Focusable().Role(role).OnClick(func() {})
+	el := c.add(kindBox).baseStyle(rowBase.get()).Focusable().Role(role).OnClick(func() {})
 	id := el.id
 	e := p.e
 	if p.panel != 0 {
@@ -277,7 +310,16 @@ func (p *popupBase) item(role AccessRole, choose func()) Element {
 			return
 		}
 		choose := p.items[i].choose
-		p.closeAll()
+		if x := e.ext[id]; x != nil && x.keepOpen {
+			// It leaves the menu open, on it (Element.KeepOpen).
+			if choose != nil {
+				choose()
+			}
+			return
+		}
+		if !p.stays {
+			p.closeAll()
+		}
 		if choose != nil {
 			choose()
 		}
@@ -332,6 +374,108 @@ func (p *popupBase) step(i, dir int) nodeID {
 	return 0
 }
 
+// edge returns where the keys enter the popup's items: the first that
+// can be chosen for dir 1, the last for -1, or a group's item checked
+// (stops), 0 for none.
+func (p *popupBase) edge(dir int) nodeID {
+	if len(p.groups) == 0 {
+		if dir > 0 {
+			return p.step(-1, 1)
+		}
+		return p.step(len(p.items), -1)
+	}
+	stops := p.stops()
+	if len(stops) == 0 {
+		return 0
+	}
+	if dir > 0 {
+		return p.items[stops[0]].id
+	}
+	return p.items[stops[len(stops)-1]].id
+}
+
+// groupOf returns the group (MenuParts.Group) holding the item id, 0
+// for none.
+func (p *popupBase) groupOf(id nodeID) nodeID {
+	g := nodeID(0)
+	for a := p.e.n(id).parent; a != 0 && a != p.panel; a = p.e.n(a).parent {
+		if slices.Contains(p.groups, a) {
+			// The outermost: a group in a group takes its items.
+			g = a
+		}
+	}
+	return g
+}
+
+// stops returns the places among the items of those Up and Down stop
+// at: each that can be chosen in no group, and of each group its item
+// checked, else its first.
+func (p *popupBase) stops() []int {
+	var stops []int
+	prev, first := nodeID(0), true
+	for i, it := range p.items {
+		if p.e.n(it.id).flags&flagDisabled != 0 {
+			continue
+		}
+		g := p.groupOf(it.id)
+		switch {
+		case g == 0 || first || g != prev:
+			stops = append(stops, i)
+		case p.e.n(it.id).state&stateChecked != 0 && p.e.n(p.items[stops[len(stops)-1]].id).state&stateChecked == 0:
+			stops[len(stops)-1] = i
+		}
+		prev, first = g, false
+	}
+	return stops
+}
+
+// groupKey moves the focus of a popup with groups (MenuParts.Group): for
+// Up, Down, Home, End, Page Up and Page Down among its stops, and for
+// Left and Right, as the line runs, within the group of the item at at,
+// round. It returns where to, and whether it took the key.
+func (p *popupBase) groupKey(key Key, at int) (nodeID, bool) {
+	stops := p.stops()
+	n := len(stops)
+	// The stop of the item at at: its own, or its group's.
+	s, g := -1, nodeID(0)
+	if at >= 0 {
+		g = p.groupOf(p.items[at].id)
+		s = slices.IndexFunc(stops, func(i int) bool { return i == at || g != 0 && p.groupOf(p.items[i].id) == g })
+	}
+	stop := func(i int) (nodeID, bool) {
+		if n == 0 {
+			return 0, true
+		}
+		return p.items[stops[(i%n+n)%n]].id, true
+	}
+	switch key {
+	case KeyDown:
+		return stop(s + 1) // from none, the first
+	case KeyUp:
+		return stop(max(s, 0) - 1) // from none, the last
+	case KeyHome, KeyPageUp:
+		return stop(0)
+	case KeyEnd, KeyPageDown:
+		return stop(n - 1)
+	case KeyLeft, KeyRight:
+		if g == 0 {
+			return 0, false
+		}
+		var in []int
+		for i, it := range p.items {
+			if p.e.n(it.id).flags&flagDisabled == 0 && p.groupOf(it.id) == g {
+				in = append(in, i)
+			}
+		}
+		j, d, k := slices.Index(in, at), 1, len(in)
+		if key == KeyLeft {
+			d = -1
+		}
+		return p.items[in[((j+d)%k+k)%k]].id, true
+	}
+	return 0, false
+}
+
 // at returns the place of the item with the focus, -1 for none.
 func (p *popupBase) at() int {
 	for i, it := range p.items {
@@ -356,23 +500,35 @@ func (p *popupBase) key(k KeyEvent) bool {
 	if k.Key == KeyLeft || k.Key == KeyRight {
 		k.Key = e.lineKey(p.panel, k.Key)
 	}
+	if len(p.groups) > 0 {
+		if to, ok := p.groupKey(k.Key, at); ok {
+			if to != 0 {
+				e.setFocus(to, true)
+				e.reveal(to)
+			}
+			return true
+		}
+	}
 	switch k.Key {
 	case KeyDown:
-		if to = p.step(at, 1); to == 0 && at < 0 {
+		if to = p.step(at, 1); to == 0 && (at < 0 || p.round) {
 			to = p.step(-1, 1)
 		}
 	case KeyUp:
 		if at < 0 {
 			at = len(p.items)
 		}
-		to = p.step(at, -1)
+		if to = p.step(at, -1); to == 0 && p.round {
+			to = p.step(len(p.items), -1)
+		}
 	case KeyHome, KeyPageUp:
 		to = p.step(-1, 1)
 	case KeyEnd, KeyPageDown:
 		to = p.step(len(p.items), -1)
 	case KeyTab:
 		p.closeAll()
-		return true
+		// A select's moves on from the trigger, the focus back on it.
+		return !p.tabMoves
 	case KeyRight, KeyEnter, KeySpace:
 		// An item opening a submenu opens it, on its first item: right to
 		// left, Left does, as the submenu opens on the left.
@@ -477,7 +633,7 @@ type MenuParts struct {
 //	m := ui.MenuBase(open)
 //	m.Trigger.Label("More").Children(func() { ui.Icon(dots) })
 //	m.Popup(func(panel ui.Element) {
-//		panel.Style(ui.Style{Padding: s.Pad(4), Radius: 8, Background: s.Palette.Background})
+//		panel.Style(s.Padding(4), s.Radius(8), s.Background(s.Palette.Background))
 //		m.Item().Style(itemStyle).OnClick(app.duplicate).Children(func() { ui.Text("Duplicate") })
 //	})
 //
@@ -492,6 +648,7 @@ type MenuParts struct {
 func MenuBase(open *Signal[bool]) *MenuParts {
 	c := cur()
 	p := newPopup(c, open)
+	p.round = true
 	trigger := buttonBase(c).Role(RoleMenuButton)
 	p.triggeredBy(trigger)
 	p.l.place = Placement{Offset: 4}
@@ -506,6 +663,7 @@ func MenuBase(open *Signal[bool]) *MenuParts {
 func ContextMenuBase(target Element, open *Signal[bool]) *MenuParts {
 	c := cur()
 	p := newPopup(c, open)
+	p.round = true
 	m := &MenuParts{Trigger: target, p: p}
 	id := target.node()
 	if id == 0 {
@@ -559,6 +717,47 @@ func (m *MenuParts) Separator() Element {
 // Close closes the menu.
 func (m *MenuParts) Close() { m.p.open.Set(false) }
 
+// Group makes a group of the items fn makes in the menu, a row that fn
+// gets to style and name: the keys take it as one item, Up and Down
+// moving onto it at its item checked, else its first, and Left and
+// Right move among its items, round from the last to the first, the
+// other way round right to left, instead of opening and closing
+// submenus. Its items show, take the pointer and are chosen as the
+// others are; a row of radio items that KeepOpen, as a theme's Light,
+// Dark and System, switches it without closing the menu:
+//
+//	m.Group(func(row ui.Element) {
+//		row.Label("Theme").Style(s.Gap(4))
+//		for _, th := range []string{"Light", "Dark", "System"} {
+//			m.RadioItem(app.theme, th).KeepOpen().Style(itemStyle).Children(func() { ui.Text(th) })
+//		}
+//	})
+//
+// Assistive technology sees a group, named by its Label, of the items in
+// it, which it counts on their own. It returns the group.
+func (m *MenuParts) Group(fn func(row Element)) Element {
+	p := m.p
+	g := Row().Role(RoleGroup)
+	id := g.id
+	p.groups = append(p.groups, id)
+	OnCleanup(func() { p.groups = slices.DeleteFunc(p.groups, func(x nodeID) bool { return x == id }) })
+	g.Children(func() { fn(g) })
+	return g
+}
+
+// KeepOpen keeps the menu open as the element, an item of a menu
+// (MenuParts' Item, CheckItem and RadioItem), is chosen: by the pointer,
+// Enter or Space, its OnClick runs and it keeps the focus, which is its
+// highlight, as a check box item flipping a setting one may flip again,
+// or a radio item of a Group switching the theme while the menu shows
+// it.
+func (el Element) KeepOpen() Element {
+	if id := el.node(); id != 0 {
+		el.c.e.x(id).keepOpen = true
+	}
+	return el
+}
+
 // Submenu returns the parts of a submenu of the menu, which its Popup
 // function makes: Trigger is an item of the menu that opens the submenu
 // beside it, as the pointer moves onto it or clicks it, and for Right,
@@ -580,12 +779,15 @@ func (m *MenuParts) Close() { m.p.open.Set(false) }
 func (m *MenuParts) Submenu() *MenuParts {
 	p := m.p
 	sp := newPopup(p.c, NewSignal(false))
-	sp.parent = p
+	sp.parent, sp.round = p, true
 	sp.l.flags = layerOutside | layerEscape
 	sp.l.place = Placement{Side: SideRight, Offset: 2}
 	trigger := p.item(RoleMenuItem, nil)
 	p.items[p.indexOf(trigger.id)].sub = sp
 	sp.trigger, sp.l.anchor = trigger.id, trigger.id
+	// It expands, and expanded while its submenu shows, as assistive
+	// technology reads the item of a submenu.
+	p.e.x(trigger.id).states |= platform.AccessExpandable
 	expands(trigger, sp.open.Get)
 	return &MenuParts{Trigger: trigger, p: sp}
 }
@@ -598,14 +800,18 @@ func (m *MenuParts) RadioItem[T comparable](selected *Signal[T], value T) Elemen
 		Checked(func() bool { return selected.Get() == value })
 }
 
-// SelectParts are the parts of a select without a look (SelectBase): its
-// Trigger, and its popup of options, which Popup makes with Item.
+// SelectParts are the parts of a select without a look (SelectBase,
+// SelectBaseMultiple): its Trigger, and its popup of options, which Popup
+// makes with Item.
 type SelectParts[T comparable] struct {
 	// Trigger is the button showing the choice, which opens the options.
 	Trigger  Element
 	p        *popupBase
 	selected *Signal[T]
-	items    map[nodeID]T
+	// many holds the values chosen of a select choosing several, nil for
+	// one choosing one.
+	many  *Signal[[]T]
+	items map[nodeID]T
 	// hi is the option with the focus, 0 for none.
 	hi *Signal[nodeID]
 }
@@ -630,8 +836,9 @@ type SelectParts[T comparable] struct {
 // one highlighted (the Focused style), and the one chosen is Checked.
 // The pointer moving onto an option, Up, Down, Home, End and the first
 // letters of an option's label move the focus; Enter, Space or a click
-// choose the option, closing the options; Escape, Tab and a press outside
-// close them. Assistive technology sees a pop-up button and a list box of
+// choose the option, closing the options; Escape and a press outside
+// close them, and Tab, which moves on from the trigger, choosing nothing.
+// Assistive technology sees a pop-up button and a list box of
 // options, the one chosen selected. Select is SelectBase with the theme's
 // look.
 func SelectBase[T comparable](selected *Signal[T]) *SelectParts[T] {
@@ -647,8 +854,44 @@ func SelectBaseOpen[T comparable](selected *Signal[T], open *Signal[bool]) *Sele
 	return selectBase(cur(), selected, open)
 }
 
+// SelectBaseMultiple is SelectBase choosing several values into selected,
+// as the tags, statuses or people a list is filtered by: Enter, Space or a
+// click on an option adds its value to selected, or takes it out, and the
+// options stay open; Escape, Tab or a press outside close them. selected
+// holds the values in the order of the options, those it held that are
+// not among them after.
+//
+//	sel := ui.SelectBaseMultiple(labels)
+//	sel.Trigger.Label("Labels").Style(triggerStyle).Children(func() {
+//		ui.Text(func() string { return strings.Join(labels.Get(), ", ") })
+//	})
+//	sel.Popup(func(panel ui.Element) {
+//		panel.Style(panelStyle)
+//		for _, v := range []string{"Bug", "Docs", "Feature"} {
+//			sel.Item(v).Label(v).Style(optionStyle).Children(func() { ui.Text(v) })
+//		}
+//	})
+//
+// Each option chosen is Checked, and the focus goes to the first of them
+// as the options open. Assistive technology sees a list box choosing
+// several (multiselectable), its options selected while chosen.
+func SelectBaseMultiple[T comparable](selected *Signal[[]T]) *SelectParts[T] {
+	s := selectBase[T](cur(), nil, NewSignal(false))
+	s.many = selected
+	s.p.stays = true
+	s.p.chosen = func(id nodeID) bool {
+		v, ok := s.items[id]
+		return ok && slices.Contains(selected.Peek(), v)
+	}
+	return s
+}
+
 func selectBase[T comparable](c *Context, selected *Signal[T], open *Signal[bool]) *SelectParts[T] {
 	p := newPopup(c, open)
+	// A select's options take the press outside them that closes them,
+	// as its backdrop did.
+	p.l.flags |= layerSwallow
+	p.tabMoves = true
 	trigger := buttonBase(c).Role(RolePopUpButton)
 	p.triggeredBy(trigger)
 	p.l.place = Placement{Offset: 4}
@@ -668,7 +911,10 @@ func (s *SelectParts[T]) Popup(fn func(panel Element), place ...Placement) {
 	s.p.popup(RoleListBox, func(panel Element) {
 		clear(s.items)
 		s.hi.Set(0)
-		panel.baseStyle(Style{MinWidth: style.Px(e.n(s.Trigger.id).w)})
+		panel.baseStyle(style.MinWidth(e.n(s.Trigger.id).w))
+		if s.many != nil {
+			e.x(panel.id).states |= platform.AccessMultiselectable
+		}
 		fn(panel)
 	}, place)
 }
@@ -676,9 +922,13 @@ func (s *SelectParts[T]) Popup(fn func(panel Element), place ...Placement) {
 // Item returns the option choosing value, which the app styles and
 // fills, and names with Label: Checked while selected holds value.
 // Assistive technology reads the option with the focus as selected, or
-// the one chosen while none has it.
+// the one chosen while none has it; of a select choosing several, those
+// chosen.
 func (s *SelectParts[T]) Item(value T) Element {
-	el := s.p.item(RoleOption, func() { s.selected.Set(value) }).
+	if s.many != nil {
+		return s.manyItem(value)
+	}
+	el := s.p.item(RoleOption, func() { setByUser(s.p.e, s.Trigger.id, s.selected, value) }).
 		Checked(func() bool { return s.selected.Get() == value })
 	id := el.id
 	s.items[id] = value
@@ -702,6 +952,51 @@ func (s *SelectParts[T]) Item(value T) Element {
 		return s.selected.Get() == value
 	})
 	return el
+}
+
+// manyItem is Item of a select choosing several: choosing it adds value
+// to those chosen, or takes it out.
+func (s *SelectParts[T]) manyItem(value T) Element {
+	chosen := func() bool { return slices.Contains(s.many.Get(), value) }
+	el := s.p.item(RoleOption, func() { s.toggle(value) }).Checked(chosen)
+	id := el.id
+	s.items[id] = value
+	OnCleanup(func() {
+		if v, ok := s.items[id]; ok && v == value {
+			delete(s.items, id)
+		}
+	})
+	return el.AccessSelected(chosen)
+}
+
+// toggle adds value to the values chosen, or takes it out, keeping them
+// in the order of the options, and those not among them after, each once.
+func (s *SelectParts[T]) toggle(value T) {
+	was := s.many.Peek()
+	on := !slices.Contains(was, value)
+	s.p.sort()
+	in := make(map[T]bool, len(was)+1)
+	for _, v := range was {
+		in[v] = true
+	}
+	in[value] = on
+	next := make([]T, 0, len(was)+1)
+	add := func(v T) {
+		if in[v] {
+			next = append(next, v)
+			in[v] = false // once
+		}
+	}
+	for _, it := range s.p.items {
+		if v, ok := s.items[it.id]; ok {
+			add(v)
+		}
+	}
+	for _, v := range was {
+		add(v)
+	}
+	s.many.Set(next)
+	s.p.e.userChanged(s.Trigger.id)
 }
 
 // Open reports whether the options show, and a binding reading it

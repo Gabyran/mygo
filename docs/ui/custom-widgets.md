@@ -1,29 +1,29 @@
 # Custom widgets
 
 A custom widget in MyGo is a plain Go function that makes retained
-elements, keeps its own state in signals, styles itself with `ui.Style`
-and package `style` (imported as `s`), and handles input through callbacks.
+elements, keeps its own state in signals, styles itself with the attributes
+of package `style` (imported as `s`), and handles input through callbacks.
 It runs once when mounted, so it needs no `Local` store or element key
 juggling.
 
 ```go
-var spoilerBase = ui.Style{
-	Padding: s.Pad(2, 6),
-	Radius:  4,
-	Cursor:  s.CursorPointer,
-}
+var spoilerBase = s.Of(
+	s.Padding(2, 6),
+	s.Radius(4),
+	s.Cursor(s.CursorPointer),
+)
 
 // Spoiler hides text until clicked, or pressed with Enter or Space.
 func Spoiler(text string) ui.Element {
 	shown := ui.NewSignal(false)
 	return ui.Box().
 		BaseStyle(spoilerBase).
-		Style(func() ui.Style {
+		Style(s.Dynamic(func() s.Attr {
 			if shown.Get() {
-				return ui.Style{Background: s.Palette.Surface}
+				return s.Background(s.Palette.Surface)
 			}
-			return ui.Style{Background: s.Palette.Text}
-		}).
+			return s.Background(s.Palette.Text)
+		})).
 		Focusable().
 		Role(ui.RoleButton).
 		Label("Reveal spoiler").
@@ -35,7 +35,7 @@ func Spoiler(text string) ui.Element {
 ```
 
 Use `Element.BaseStyle` for a widget's default look when callers should be
-able to override fields with `.Style(...)`. `BaseStyle` sits underneath
+able to override its properties with `.Style(...)`. `BaseStyle` sits underneath
 `Style`, just as built-in widgets' styles do; call it before `Style`.
 
 ## Effects and cleanup
@@ -87,7 +87,7 @@ handler whenever what it paints changes:
 
 ```go
 func ProgressRing(progress *ui.Signal[float64]) ui.Element {
-	el := ui.Box().BaseStyle(ui.Style{Width: 32, Height: 32}).Role(ui.RoleProgress)
+	el := ui.Box().BaseStyle(s.Width(32), s.Height(32)).Role(ui.RoleProgress)
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		var ring ui.Path
 		ring.Circle(r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H)/2-2)
@@ -183,9 +183,18 @@ knob.Draw(func(p *ui.Painter, r ui.Rect) {
 })
 ```
 
-A disabled element fades to its style's `Disabled` opacity;
-`DimDisabled(false)` keeps it opaque, for a widget that shows it is
-disabled with a look of its own.
+A widget that shows the keyboard's focus with a look of its own in place
+of a ring, as a border, turns the ring off and gives its style a
+`s.FocusVisible` style: `.FocusRing(false).Style(s.FocusVisible(s.BorderColor(s.Palette.Focus)))`.
+
+A disabled element shows at half its opacity with what is inside it,
+unless its `Disabled` style sets an opacity of its own (the theme's
+`DisableAutoDimming` turns this off for all); what is inside it is
+disabled too, and its `Disabled` styles apply. `DimDisabled(false)` keeps
+it opaque, for a widget that shows it is
+disabled with a look of its own: its drawing reads `p.Disabled()`, true
+while it, or an element it is inside, is disabled, and paints again as
+that changes.
 
 ## Headless bases
 
@@ -197,7 +206,7 @@ background, a border and a text:
 
 ```go
 ui.ButtonBase().Label("Close").OnClick(close).
-	Style(ui.Style{Padding: s.Pad(6), Radius: 6, Hover: &ui.Style{Background: s.Palette.SurfaceHover}}).
+	Style(s.Padding(6), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
 	Children(func() { ui.Icon(xmark) })
 ```
 
@@ -208,17 +217,23 @@ A base of one element returns it; a base of several returns its parts
 |---|---|
 | `ButtonBase()` | the button |
 | `CheckboxBase(checked)`, `CheckboxStateBase(state)`, `SwitchBase(on)` | the box, `Checked` while on; `CheckboxStateBase` can be mixed (`CheckOff`, `CheckOn`, `CheckMixed`) |
-| `SliderBase(value, lo, hi)` | the slider, set by the pointer and the keys; draw it from `value` |
+| `SliderBase(value, lo, hi, options)` | the slider, set by the pointer and the keys, across or up (`SliderOptions{Orientation, Step, LargeStep}`); draw it from `value` |
 | `TextInputBase(value)`, `TextAreaBase(value)` | the field, editing as `TextInput` and `TextArea` do |
 | `TabsBase(selected)` | `List`, and `Tab()` for each tab |
 | `SegmentedBase(selected)` | `Group`, and `Segment()` for each segment |
 | `CollapsibleBase(open)` | `Trigger`, and `Panel(fn)` |
 | `AccordionBase()` | `Root`, and `Item(open)` for each section's `Trigger` and `Panel` |
 | `TreeBase(roots, key, children, row)` | the tree, whose `row` makes the whole row |
-| `MenuBase(open)`, `ContextMenuBase(target, open)` | `Trigger`, and `Popup(fn)` with `Item()`, `CheckItem(checked)`, `RadioItem(selected, value)`, `Separator()` |
+| `MenuBase(open)`, `ContextMenuBase(target, open)` | `Trigger`, and `Popup(fn)` with `Item()`, `CheckItem(checked)`, `RadioItem(selected, value)`, `Separator()`, `Group(fn)`, `Submenu()`; an item's `KeepOpen()` |
 | `SelectBase(selected)` | `Trigger`, and `Popup(fn)` with `Item(value)` |
 | `ComboboxBase(text)` | `Input`, and `Popup(fn)` with `Item(value)` and `Empty(fn)` (see [combobox](combobox.md#headless)) |
-| `PopoverBase(anchor, open, fn)`, `DialogBase(open, fn)`, `TooltipBase(anchor, text, fn)`, `ToastViewportBase(viewport, toast)` | see [overlays](overlays.md#headless-overlays) |
+| `PopoverBase(anchor, open, fn)`, `DialogBase(open, fn)`, `TooltipBase(anchor, text, fn)`, `PreviewCardBase(trigger, fn)`, `ToastViewportBase(viewport, toast)` | see [overlays](overlays.md#headless-overlays) |
+
+A base that holds a label beside something is a row, as it was before
+1.0: `ButtonBase` (centering what it holds) and so a menu's or a select's
+`Trigger`, `CheckboxBase`, the `Item` of a menu, a select or a combobox,
+and the `List` and `Group` of tabs and segments and each `Tab()` and
+`Segment()`. A `Style` with `s.Direction(s.Vertical)` makes one a column.
 
 States show through the style: `Checked` on a chosen tab, a checked box
 or an option chosen, `Focused` on the highlighted item of a menu or a

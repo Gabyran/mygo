@@ -60,8 +60,8 @@ func (pl *placer) layout(full bool) {
 	e.handle(func() { pl.p.Place(w, h) })
 	// An element as high as its content lays out again when placing it
 	// changed its height.
-	if n = e.n(pl.id); n.mpass != 0 {
-		if _, fixed := e.style(pl.id).Height.Resolve(n.maxH); !fixed {
+	if n = e.n(pl.id); n.hpass != 0 {
+		if _, fixed := e.style(pl.id).Height.Resolve(inf); !fixed {
 			if _, ch := pl.p.ContentSize(); ch != pl.h {
 				e.mark(pl.id, dirtyLayout)
 			}
@@ -81,16 +81,18 @@ func (e *engine) shownPart(id nodeID) Rect {
 }
 
 // followShown has the engine place again the Placers whose Place read
-// what shows of their elements, as that changes: as a container around
-// them scrolls.
-func (e *engine) followShown(id nodeID, pl *placer) {
+// what shows of their elements, and the lists whose rows are made while
+// they show (ListElement.MadeWhileShown), as that changes enough for
+// stale to report it: as a container around them scrolls. v is id's
+// virtual layout.
+func (e *engine) followShown(id nodeID, v virtualLayout, stale func(shown Rect) bool) {
 	if e.follow == nil {
 		type follower struct {
 			v     virtualLayout
-			shown *Rect
+			stale func(Rect) bool
 		}
 		followers := map[nodeID]follower{}
-		e.follow = func(id nodeID, v virtualLayout, shown *Rect) { followers[id] = follower{v, shown} }
+		e.follow = func(id nodeID, v virtualLayout, stale func(Rect) bool) { followers[id] = follower{v, stale} }
 		e.placeShown = func() bool {
 			again := false
 			for id, f := range followers {
@@ -98,7 +100,7 @@ func (e *engine) followShown(id nodeID, pl *placer) {
 					delete(followers, id)
 					continue
 				}
-				if e.n(id).laid && e.shownPart(id) != *f.shown {
+				if e.n(id).laid && f.stale(e.shownPart(id)) {
 					e.mark(id, dirtyWindow|dirtyPaint|dirtyAccess)
 					again = true
 				}
@@ -106,7 +108,7 @@ func (e *engine) followShown(id nodeID, pl *placer) {
 			return again
 		}
 	}
-	e.follow(id, pl, &pl.shown)
+	e.follow(id, v, stale)
 }
 
 func (pl *placer) placesAlone() bool { return true }
@@ -143,7 +145,7 @@ func (el Element) Shown() Rect {
 	if pl != nil {
 		if !pl.follows {
 			pl.follows = true
-			e.followShown(id, pl)
+			e.followShown(id, pl, func(r Rect) bool { return r != pl.shown })
 		}
 		pl.shown = e.shownPart(id)
 		return pl.shown
@@ -158,7 +160,7 @@ func (el Element) Reveal(r Rect) {
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		box := e.absRect(id)
-		e.revealRect(id, Rect{box.X + r.X, box.Y + r.Y, r.W, r.H})
+		e.revealRect(id, Rect{box.X + r.X, box.Y + r.Y, r.W, r.H}, 0)
 	}
 }
 

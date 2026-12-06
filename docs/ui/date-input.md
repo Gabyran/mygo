@@ -21,11 +21,14 @@ ui.Field("Birthday", func() {
 With a [time input](time-input.md) beside it, the two edit one `time.Time`:
 
 ```go
-ui.Row().Style(ui.Style{Direction: s.Horizontal, Gap: 8}).Children(func() {
+ui.Row().Style(s.Direction(s.Horizontal), s.Gap(8)).Children(func() {
 	ui.DateInput(meeting).Label("Date")
 	ui.TimeInput(meeting).Label("Time")
 })
 ```
+
+For a range of days, from one to another, use a
+[date range input](date-range.md#in-a-field).
 
 ## Accessibility
 

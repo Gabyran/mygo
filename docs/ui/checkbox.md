@@ -24,6 +24,16 @@ ui.Effect(func() {
 })
 ```
 
+`OnChange` runs only after the user toggles it, not when the app sets the
+signal: the way to mark a document edited, or to save a setting the user
+changed. Every widget that edits a value has it, a text input and a
+slider as a check box, a list or a table as its rows are chosen, and a
+widget of your own runs it with `SetChanged`:
+
+```go
+ui.Checkbox(sync, "Sync across devices").OnChange(app.saveSettings)
+```
+
 An empty label omits the text beside the box; name it with `Label` for
 assistive technology:
 
@@ -37,8 +47,8 @@ Group related check boxes in a column with `ui.RoleGroup` and a `Label`
 naming the group:
 
 ```go
-ui.Text("Notifications").Style(ui.Style{FontSize: 12, TextColor: s.Palette.TextMuted})
-ui.Column().Style(ui.Style{Gap: 6, Padding: s.Pad(0, 0, 0, 12)}).
+ui.Text("Notifications").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+ui.Column().Style(s.Gap(6), s.Padding(0, 0, 0, 12)).
 	Role(ui.RoleGroup).Label("Notifications").Children(func() {
 	ui.Checkbox(mail, "Mail")
 	ui.Checkbox(calendar, "Calendar")

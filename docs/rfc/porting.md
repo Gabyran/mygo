@@ -37,8 +37,11 @@ machine).
   `ui.NewSet`), whose readers follow only their own keys. A widget of
   its own lays out its children with a virtual container (`virtual.go`,
   `flagVirtual`): see the comment at the top of that file.
-- Looks are one value, `ui.Style`, set with `Element.Style`. Its zero
-  fields are unset; `Style.With` merges. The values of its fields are in
+- Looks are style attributes of package `style` (`s.Width(s.Fill)`,
+  `s.Hover(…)`, bundles made with `s.Of`), given to `Element.Style`; a
+  later attribute wins and a zero sets a zero (this replaced one
+  `ui.Style` value with zero fields unset, see "Styling: typed style
+  attributes" in [retained-ui.md](retained-ui.md)). Their values are in
   package `style`, imported as `s` (`s.Fill`, `s.Center`, `s.Pad(8)`,
   `s.Hex`); colors of the theme are `s.Palette.X` tokens, resolved at
   paint (`Theme.Resolve`). A widget gives its element a
@@ -128,7 +131,7 @@ Changed from the old API: `EditorOptions.Font` is `Font`, `FontSize`
 and `LineHeight`; an editor's edits are told by `OnChange`, not
 `Changed()`; `ParagraphStyle.Align` and `Document.SetAlign` take an
 `Alignment` (`AlignStart`, `AlignCenter`, `AlignEnd`, the old values,
-so saved JSON reads as before); `TagStyle` returns a `ui.Style`;
+so saved JSON reads as before); `TagStyle` returns style attributes;
 `HideMarker` takes the style alone; `DefaultTheme()` takes no window
 theme; `Attachment.KeepBuilt` keeps a block's element made out of view
 (by `ListElement.Keep`, see "The last of markdown and the rich text
@@ -164,8 +167,8 @@ and unified layouts, words changed, collapsed unchanged lines,
 annotations, review comments and line selection, hunk actions, patches
 and git's diffs parsed and written, a minimap's hook (`OnView`), and
 editors and diffs as high as their lines in a scroll view
-(`FitContent`). Its tests are ported to `Tester` but one (the scroll
-bar's width from the window's theme, which the 1.0 `Theme` has not).
+(`FitContent`). Its tests are ported to `Tester`, the scroll bar's
+width from the window's theme too.
 
 How it is built: the editor is an element placing its children itself
 (`Placer`): the row of each line in view, made as it comes into view
@@ -212,8 +215,7 @@ after it shows take `Refresh`; `Language` is `syntax.Language`, its
 popup's keys go through the panel's `OnKey`; the find bar is a group
 labeled Find.
 
-Left of it: the scroll bar's width from the window's theme;
-internal/e2e's code editor tests (with their harness). The docs'
+Left of it: internal/e2e's code editor tests (with their harness). The docs'
 code and diff demos and examples/text-buffer came back on it (see
 "The examples, the benchmarks' app and the docs' demos").
 
@@ -396,7 +398,7 @@ element takes the keyboard, not when the window loses it.
 - The values of a style's fields move to package `style`
   (`github.com/egoist/mygo/style`, imported as `s` in examples and docs),
   and `ui.Style` stays (2026-12-03, user): `ui.Style{Width: s.Fill,
-  Align: s.Center, Justify: s.Center, Padding: s.Pad(16)}`. In `style`:
+  Align: s.Center, Justify: s.Center, Padding: s.Pad(16)}` (superseded by typed style attributes, see "Styling: typed style attributes" in [retained-ui.md](retained-ui.md)). In `style`:
   lengths (`Length`, `Fill`, `Auto`, `Px`, `Percent`), `Edges`/`Pad`,
   `Frac`, `Shadow`, `Pose`, `Horizontal` and `Vertical`, positions,
   overflows, weights, cursors, colors (`Color`, `RGB`, `RGBA`, `Hex`,
@@ -641,11 +643,10 @@ Changed from the old API: gradients, shadows, masks and clips are style
 fields or element methods, not element methods per kind
 (`LinearGradient`, `RadialGradient`, `ConicGradient`, `Stripes`,
 `BorderConicGradient`, `InsetShadow`, `ClipInset(...)`,
-`MaskLinearGradient`, `Masks`): `Style{Gradient: &g}`,
-`Style{Shadows: &s.Shadows{{…, Inset: true}}}`,
-`Style{ClipInset: s.Inset{…}}`, `Element.Mask(...)`. Gradients and the
-list of shadows are held by pointer, so that `Style` compares; make them
-once, as package variables. `Oklch` and `P3` moved to package `style`.
+`MaskLinearGradient`, `Masks`): `ui.GradientFill(g)`,
+`s.Shadow(s.BoxShadow{…, Inset: true})`, `s.ClipInset(…)`,
+`Element.Mask(...)`. Gradients and the list of shadows are held by
+pointer, so that styles compare; make them once, as package variables. `Oklch` and `P3` moved to package `style`.
 `Element.Blur` takes a value or a signal (`FloatValue`). A cached
 element's Draw is part of what it holds: a Repaint of the element
 alone draws the layer as it is. `Corners` with 2 or 3 values follows
@@ -675,10 +676,15 @@ measured no smaller, so it keeps them inline.
 `Exit`), and its layer took its pose and opacity only later (see "Fixes
 from the Linux GUI tests").
 
-Left: a cached subtree drawn at its pose's scale;
-WebP and BMP in `DecodeBitmap` (they would grow every app that decodes:
-an app imports their decoders, as docs/ui/image.md says); the paths' spill into CPU layers past the
-atlas (paths draw in tiles of it); wide colors drawn only inside a
+A cached subtree and a group's layer render at the scale their pose
+shows them at, and text under a pose or `Painter.Transform` that scales
+it rasterizes at that scale, in steps (`scaleBucket`) while it animates,
+as before 1.0 (rasterscale.go, rasterscale_test.go). An element in a
+layer whose pose or opacity alone animates paints the layer as it is,
+not what it holds, in each frame (`engine.tick`).
+
+Left: WebP and BMP in `DecodeBitmap` (they would grow every app that decodes:
+an app imports their decoders, as docs/ui/image.md says); wide colors drawn only inside a
 layer switch no window to a wide gamut. Effect layers in steps of 64
 pixels came later (see "The last of markdown and the rich text
 editor").
@@ -817,7 +823,9 @@ drawn menus; submenus in `MenuBase` (`MenuParts.Submenu`: `Trigger` and
 `AttachTo`'s anchors (above); the theme's popovers, dialogs, alerts,
 selects' and comboboxes' options, drawn menus and tooltips coming and
 going with motion (150 ms, a fade from 96% grown from their anchor, a
-fade alone for less motion), with `Menu.Style` and
+fade alone for less motion; later taken out, since pre-1.0 overlays
+showed at once and 1.0 keeps behavior: they show at once again), with
+`Menu.Style` and
 `Context.SetTooltipStyle` styling the panels the app does not make; a
 toolbar's overflow menu (controls go from the last into the menu of a
 More button: toggles checked, menu buttons' menus as submenus, split
@@ -891,8 +899,8 @@ the decorations, `TextBackground`, `TextStroke`, `TextShadow`,
 scrolling while a drag selects near a container's edges, and
 `ShapeRichText`/`ShapeRichTextWith`/`TextShape` returning the
 `*text.Layout` `ShapeText` does (offsets in runes, its caret types named
-`TextCaretPosition`, `TextAffinity` and `TextRange`; no `TextLayout`
-wrapper counting UTF-16). Left: the selection shown under a drawn menu
+`TextCaretPosition`, `TextAffinity` and `RuneRange`; no `TextLayout`
+wrapper counting UTF-16), and the selection shown under a drawn menu
 opened from it. Elements inline in a text came later ("Elements in a
 text").
 
@@ -999,7 +1007,9 @@ Effects are copied with the subtrees that painted them. `ui.Recorder`
 `Stats`, `Close`): the view runs once, each frame lays out and paints
 what changed at its time, which transitions, `After` and `Painter.Now`
 follow; Recorders on several goroutines take turns under one lock, as
-the signals' graph is the process's. `Element.Key`; assistive
+the signals' graph is the process's, and tests that run in parallel
+take turns for their whole run (`ui.TakeTurn(t)`), Testers of two tests
+making frames at once panicking with what to do. `Element.Key`; assistive
 technology's actions focus, scroll into view, step, expand and collapse,
 and select, set and type text (`accessEditor`, which apps without a text
 input do not link). A fix: groups (Show, For, Dynamic) kept stale layout
@@ -1035,7 +1045,8 @@ Ported: `mygo vet`'s checks of native UI for the 1.0 model
 in a body outside any binding, elements made outside a view, `Draw`
 reading signals, `ui.Current()` in a goroutine or `init`, writes while a
 binding runs or from a goroutine, signals made in a binding, unstable
-`For` keys and zeros in `ui.Style` literals. A function's role (build,
+`For` keys and style attributes nested where they panic (zeros in
+`ui.Style` literals before the attributes). A function's role (build,
 binding, handler, draw, goroutine…) comes from where it is passed or
 called; an unknown role reports nothing. It runs clean on every example,
 the docs' demos and the benchmarks' app, after fixing what it found
@@ -1046,9 +1057,7 @@ benchmarks' app). `mygo migrate-ui` (`internal/uimigrate`, syntax only)
 rewrites old code's mechanical part and leaves `// TODO(mygo 1.0)`
 comments for the rest; old counter-native migrates to code that builds.
 
-What is left: vet does not check tests (`_test.go`); a `ui.Style`'s
-float32 fields (`Radius`, `Gap`, `BorderWidth`) cannot be set to an
-explicit 0 over a base style, so neither tool can say it;
+What is left: vet does not check tests (`_test.go`);
 `internal/uimigrate/uiapi.go` needs `go test ./internal/uimigrate
 -update` as ui's API changes.
 
@@ -1059,11 +1068,11 @@ at the window's right, which the view and its layers lay out beside; its
 keys and the Toggle Developer Tools item; picking, with the element under
 the pointer outlined (content, padding, border, its size); the tree of
 elements as markup, following each frame of the view, in a virtual
-`List`; the Styles tab showing the element's `ui.Style` as Go, its state
+`List`; the Styles tab showing the element's style attributes, its state
 styles and which apply, the text styles it inherits and from where, its
 box and properties; forcing states; editing fields live (typed as Go,
 stepped with Up and Down, turned off, added), kept over what the view's
-bindings set; Copy as Go (`ui.Style` literals, and the fields to remove);
+bindings set; Copy as Go (style attributes, and the properties to remove);
 layout overlays (padding, children's boxes, the room between them);
 Performance as the retained engine's counts per frame of the view
 (bindings run, nodes made, measured, arranged, shaped, painted, reused,
@@ -1094,7 +1103,7 @@ bytes of code, the rest alignment); without the tag the inspector adds
 `TextInput`) included, which counter-native does not use otherwise.
 
 Changed from the old inspector: the Styles tab shows and edits Go, the
-fields of `ui.Style`, not CSS declarations; the Computed and Properties
+style's properties, not CSS declarations; the Computed and Properties
 tabs are one section below the style; Performance counts work instead of
 timing it; the panel follows the view a frame later.
 
@@ -1115,16 +1124,17 @@ list), `ui/netimage`, `ui/golden`; `examples/markdown-chat`,
 `examples/chart-streaming`. The drawing they needed: paths and
 polylines (above).
 
-Left of them (copying, `ShareSelection`, inline objects, link menus,
+Nothing is left of them (copying, `ShareSelection`, inline objects, link menus,
 anchors, front matter and Reduce Motion for the fade came later: see
 "The last of markdown and the rich text editor"; links' tips with
 `Preview`, code's tab size and images' aspect ratio, "Input methods of
 the rich text editor"; a chart's scales moving between values, its axes
 as a grid and announcing the point chosen, the palette's active
 descendant, the combobox's states for assistive technology and
-netimage's EXIF orientation, "Images, charts and the rest"): the CPU
-layers the old atlas spilled into (paths larger than
-the atlas draw in tiles of it).
+netimage's EXIF orientation, "Images, charts and the rest"; the CPU
+layers the atlas spills paths into, as before 1.0, came back with the
+pre-1.0 tests, path_spill.go: what draws into one paints anew in every
+frame, as the layer is reused).
 
 Left of the collections: dragging rows out, reordering a `Table` or a
 `GridView` by dragging, a Table's cells chosen as a block (`CellSelect`),
@@ -1393,8 +1403,8 @@ the keys' reveal; margins and baselines of a grid's children
 (`internal/gridlayout` places cells without them): the three ported
 since (below); masks of images
 other than gradients, which pre-1.0 did not have either (`Mask.Image`
-was a gradient); `Theme.Spacing` does not scale the built-in widgets,
-whose metrics are their own.
+was a gradient). `Theme.Spacing` scales the built-in widgets' base
+styles (composeStyle), as before 1.0.
 
 Sizes, release builds with `mygo_noinspector`: counter-native 8,891,026
 → 8,958,658 bytes (+67,632, in steps of the 16 KB pages of Mach-O's
@@ -1683,8 +1693,8 @@ To port, in waves:
    bases).
 2. **Motion, what is left**: a posed subtree paints anew in each frame it moves rather than
    copying its ops with another transform. **Navigation**: ported
-   (phones' system stack and swipe back, below). **Drawing**, what is left: a cached
-   subtree drawn at its pose's scale and transitions of `Blur` (see "Drawing, element effects and masks").
+   (phones' system stack and swipe back, below). **Drawing**, what is left:
+   transitions of `Blur` (see "Drawing, element effects and masks").
 3. What the tests of package `mygo` and `internal/e2e` skip
    (docs/rfc/removed-tests.md), and the Chinese docs (`docs-zh`, which
    still need regenerating after the English docs rewrite).

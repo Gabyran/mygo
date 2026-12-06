@@ -36,8 +36,8 @@ func (a *menuApp) view() {
 			m.Item("Date")
 		})
 	}
-	Column().Style(Style{Padding: style.Pad(20), Gap: 10, Align: style.Start}).Children(func() {
-		row := Row().Style(Style{Padding: style.Pad(8)}).Focusable().Label("Report.pdf").Children(func() {
+	Column().Style(style.Padding(20), style.Gap(10), style.Align(style.Start)).Children(func() {
+		row := Row().Style(style.Padding(8)).Focusable().Label("Report.pdf").Children(func() {
 			Text("Report.pdf")
 		})
 		if a.drawn {
@@ -51,7 +51,7 @@ func (a *menuApp) view() {
 			}
 			return "loose"
 		})
-		Box().Label("plain").Style(Style{Width: 60, Height: 30}).OnClick(func() {})
+		Box().Label("plain").Style(style.Width(60), style.Height(30)).OnClick(func() {})
 	})
 }
 
@@ -124,9 +124,9 @@ func TestContextMenu(t *testing.T) {
 func TestInnermostContextMenu(t *testing.T) {
 	var got string
 	tt := NewTester(func() {
-		Column().Style(Style{Padding: style.Pad(20)}).Children(func() {
+		Column().Style(style.Padding(20)).Children(func() {
 			Text("outer")
-			Box().Style(Style{Padding: style.Pad(10)}).Children(func() {
+			Box().Style(style.Padding(10)).Children(func() {
 				Text("inner")
 			}).ContextMenu(func(m *Menu) { m.Item("Inner").OnClick(func() { got = "inner" }) })
 		}).ContextMenu(func(m *Menu) { m.Item("Outer").OnClick(func() { got = "outer" }) })
@@ -191,6 +191,7 @@ func wantFocus(t *testing.T, tt *Tester, s string) {
 }
 
 func TestPopoverMenuKeyboard(t *testing.T) {
+	reachUnavailable(t, false) // skipping Delete, as macOS's and Linux's menus do
 	a := &menuApp{drawn: true}
 	tt := NewTester(a.view, 400, 400)
 	tt.Click("Report.pdf")
@@ -303,7 +304,7 @@ func TestPopoverMenuPointer(t *testing.T) {
 	if !slices.Equal(a.chosen, []string{"Move to Desktop"}) || tt.HasText("Open") {
 		t.Errorf("chose %q, menu shows %v", a.chosen, tt.HasText("Open"))
 	}
-	// A press outside closes it, and goes no further.
+	// A press outside closes it, and goes on to what it is on.
 	tt.RightClick("Report.pdf")
 	tt.Click("plain")
 	if tt.HasText("Open") {
@@ -347,9 +348,9 @@ func TestPopoverMenuSameLetterAgain(t *testing.T) {
 func TestPopoverMenuButtonOpensBelowAndFlips(t *testing.T) {
 	for _, bottom := range []bool{false, true} {
 		tt := NewTester(func() {
-			st := Style{Height: style.Fill, Padding: style.Pad(10)}
+			st := style.Of(style.Height(style.Fill), style.Padding(10))
 			if bottom {
-				st.Justify = style.End
+				st = style.Of(st, style.Justify(style.End))
 			}
 			Column().Style(st).Children(func() {
 				PopoverMenuButton("Edit", func(m *Menu) {

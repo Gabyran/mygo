@@ -5,50 +5,26 @@ import (
 	"sync/atomic"
 
 	"github.com/egoist/mygo/internal/scene"
+	sa "github.com/egoist/mygo/internal/styleattr"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
 )
 
-// TextShadow is a shadow that text casts, as CSS's text-shadow, which
-// NewTextShadow makes. The zero TextShadow casts none.
-type TextShadow struct {
+// textShadow is a shadow that text casts, as CSS's text-shadow, which
+// TextShadow makes. The zero textShadow casts none. Texts cast the
+// shadows that are made, so that apps that make none do not link their
+// painting.
+type textShadow struct {
 	x, y, blur float32
 	color      style.Color
 }
 
-// NewTextShadow returns the shadow of the shapes of glyphs, offset by x
-// and y DIPs and blurred by blur, in c, for a Style's TextShadow:
-//
-//	ui.Text("Sale").Style(ui.Style{TextShadow: ui.NewTextShadow(0, 2, 3, s.Palette.Accent)})
-//
-// Texts cast the shadows that are made, so that apps that make none do
-// not link their painting.
-func NewTextShadow(x, y, blur float32, c style.Color) TextShadow {
-	linkTextShadows()
-	return TextShadow{x: x, y: y, blur: max(blur, 0), color: c}
-}
-
-// TextStroke is a stroke of the outlines of glyphs, as CSS's
-// -webkit-text-stroke, which NewTextStroke makes. The zero TextStroke
+// textStroke is a stroke of the outlines of glyphs, as CSS's
+// -webkit-text-stroke, which TextStroke makes. The zero textStroke
 // strokes none.
-type TextStroke struct {
+type textStroke struct {
 	width float32
 	color style.Color
-}
-
-// NewTextStroke returns the stroke of the outlines of glyphs width DIPs
-// wide in c, under their fill, as CSS's -webkit-text-stroke with
-// paint-order: stroke fill, for a Style's TextStroke: half of it shows
-// around each glyph, a halo that keeps a label readable over what is
-// behind it.
-//
-//	ui.Text("Sale").Style(ui.Style{TextStroke: ui.NewTextStroke(2, s.Palette.Background)})
-//
-// Texts stroke only with the strokes that are made, so that apps that
-// make none do not link their painting.
-func NewTextStroke(width float32, c style.Color) TextStroke {
-	linkTextStrokes()
-	return TextStroke{width: max(width, 0), color: c}
 }
 
 // glyphPainter paints a text's glyphs otherwise than as they fill:
@@ -56,6 +32,12 @@ func NewTextStroke(width float32, c style.Color) TextStroke {
 type glyphPainter func(p *Painter, l *text.Layout, x, y float32, g *glyphLook)
 
 var shadowPainter, strokePainter atomic.Pointer[glyphPainter]
+
+// glyphImage draws the shadow of a glyph, size the sigma of its blur, or
+// its stroke, size its width, for a morph to move each with its glyph.
+type glyphImage func(s *text.System, f *text.Font, id uint32, scale, x float32, shade text.Shade, opaque, hint bool, size float32) text.GlyphImage
+
+var shadowImage, strokeImage atomic.Pointer[glyphImage]
 
 // glyphLook gives the fill, the shadow and the stroke of the glyphs of a
 // text: the text's (ts), or those of its runs (tn, colors) that set them.
@@ -66,17 +48,24 @@ type glyphLook struct {
 }
 
 // at returns the fill, shadow and stroke of the glyphs of a cluster.
-func (g *glyphLook) at(cluster int) (style.Color, TextShadow, TextStroke) {
+func (g *glyphLook) at(cluster int) (style.Color, textShadow, textStroke) {
 	fill, sh, st := g.ts.color, g.ts.shadow, g.ts.stroke
 	if g.tn != nil {
-		if k := g.tn.spanAt(cluster); k >= 0 {
-			ss := &g.tn.spans[k].Style
+		k := g.tn.spanAt(cluster)
+		if g.tn.skips(k) {
+			return style.Color{}, textShadow{}, textStroke{} // painted in another part
+		}
+		if k >= 0 {
+			ss := &g.tn.looks[k]
 			fill = g.colors[k]
-			if ss.TextShadow != (TextShadow{}) {
+			if ss.TextShadow != (textShadow{}) {
 				sh = ss.TextShadow
 			}
-			if ss.TextStroke != (TextStroke{}) {
+			if ss.TextStroke != (textStroke{}) {
 				st = ss.TextStroke
+			}
+			if a, ok := runFade(ss); ok {
+				sh.color, st.color = fadeColor(sh.color, a), fadeColor(st.color, a)
 			}
 		}
 	}
@@ -89,6 +78,8 @@ func linkTextShadows() {
 	if shadowPainter.Load() == nil {
 		fn := glyphPainter((*Painter).textShadows)
 		shadowPainter.Store(&fn)
+		img := glyphImage((*text.System).ShadowGlyph)
+		shadowImage.Store(&img)
 	}
 }
 
@@ -96,6 +87,8 @@ func linkTextStrokes() {
 	if strokePainter.Load() == nil {
 		fn := glyphPainter((*Painter).textStrokes)
 		strokePainter.Store(&fn)
+		img := glyphImage((*text.System).StrokeGlyph)
+		strokeImage.Store(&img)
 	}
 }
 
@@ -103,7 +96,9 @@ func linkTextStrokes() {
 // and their strokes.
 func (p *Painter) textShadows(l *text.Layout, x, y float32, look *glyphLook) {
 	sys := p.e.text
-	s := p.scale
+	// At the scale its glyphs rasterize at (glyphSpace).
+	gs := p.glyphSpace(l, x, y)
+	s := gs.scale
 	start := int32(len(p.s.Glyphs))
 	for li := range l.Lines {
 		line := &l.Lines[li]
@@ -122,20 +117,20 @@ func (p *Painter) textShadows(l *text.Layout, x, y float32, look *glyphLook) {
 			if gy-reach > p.clip.Y+p.clip.H || gy+line.Height+reach < p.clip.Y {
 				continue
 			}
-			pen := gx * s
-			gi := sys.ShadowGlyph(g.Font, g.ID, s, pen, text.ShadeOf(fill.R, fill.G, fill.B), false, true, sh.blur/2*s)
+			pen := gx*s + gs.dx
+			gi := sys.ShadowGlyph(g.Font, g.ID, s, pen, text.ShadeOf(fill.R, fill.G, fill.B), p.lcd(), gs.hint(), sh.blur/2*s)
 			if !gi.OK {
 				continue
 			}
 			c := p.e.theme.Resolve(sh.color).Alpha(p.opacity)
 			p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
-				X: float32(math.Floor(float64(pen))) + gi.Left, Y: sys.Baseline((y+g.Y+sh.y)*s) + gi.Top, W: float32(gi.W), H: float32(gi.H),
+				X: float32(math.Floor(float64(pen))) + gi.Left, Y: sys.Baseline((y+g.Y+sh.y)*s+gs.dy) + gi.Top, W: float32(gi.W), H: float32(gi.H),
 				U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H, Color: sceneColor(c),
 			})
 		}
 	}
 	if end := int32(len(p.s.Glyphs)); end > start {
-		p.s.Ops = append(p.s.Ops, scene.Op{Kind: scene.OpGlyphs, Start: start, End: end, Transform: p.xf})
+		gs.op(p, start, end)
 	}
 }
 
@@ -143,14 +138,16 @@ func (p *Painter) textShadows(l *text.Layout, x, y float32, look *glyphLook) {
 // glyphs.
 func (p *Painter) textStrokes(l *text.Layout, x, y float32, look *glyphLook) {
 	sys := p.e.text
-	s := p.scale
+	// At the scale its glyphs rasterize at (glyphSpace).
+	gs := p.glyphSpace(l, x, y)
+	s := gs.scale
 	start := int32(len(p.s.Glyphs))
 	for li := range l.Lines {
 		line := &l.Lines[li]
 		if y+line.Y > p.clip.Y+p.clip.H || y+line.Y+line.Height < p.clip.Y {
 			continue
 		}
-		baseline := sys.Baseline((y + line.Baseline) * s)
+		baseline := sys.Baseline((y+line.Baseline)*s + gs.dy)
 		for _, g := range line.Glyphs {
 			if g.Object {
 				continue
@@ -160,14 +157,14 @@ func (p *Painter) textStrokes(l *text.Layout, x, y float32, look *glyphLook) {
 				continue
 			}
 			fill = p.e.theme.Resolve(fill)
-			pen := (x + g.X) * s
-			gi := sys.StrokeGlyph(g.Font, g.ID, s, pen, text.ShadeOf(fill.R, fill.G, fill.B), false, true, st.width*s)
+			pen := (x+g.X)*s + gs.dx
+			gi := sys.StrokeGlyph(g.Font, g.ID, s, pen, text.ShadeOf(fill.R, fill.G, fill.B), p.lcd(), gs.hint(), st.width*s)
 			if !gi.OK {
 				continue
 			}
 			gb := baseline
 			if g.Y != line.Baseline {
-				gb = sys.Baseline((y + g.Y) * s)
+				gb = sys.Baseline((y+g.Y)*s + gs.dy)
 			}
 			c := p.e.theme.Resolve(st.color).Alpha(p.opacity)
 			p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
@@ -177,7 +174,7 @@ func (p *Painter) textStrokes(l *text.Layout, x, y float32, look *glyphLook) {
 		}
 	}
 	if end := int32(len(p.s.Glyphs)); end > start {
-		p.s.Ops = append(p.s.Ops, scene.Op{Kind: scene.OpGlyphs, Start: start, End: end, Transform: p.xf})
+		gs.op(p, start, end)
 	}
 }
 
@@ -210,7 +207,7 @@ func (p *Painter) styledText(l *text.Layout, x, y float32, ts *textStyle) {
 
 // plain reports whether a text paints its glyphs and plain lines alone.
 func (ts *textStyle) plain() bool {
-	return !ts.background.IsSet() && ts.shadow == (TextShadow{}) && ts.stroke == (TextStroke{}) && !ts.lines.fancy()
+	return !ts.background.IsSet() && ts.shadow == (textShadow{}) && ts.stroke == (textStroke{}) && !ts.lines.fancy()
 }
 
 // textBackground fills the lines of l behind them in c.
@@ -250,24 +247,34 @@ func (tn *textNode) glyphRuns(line *text.Line, fn func(k, i, j int, x0, x1 float
 
 // hugs reports whether run k's background hugs its glyphs, padded and
 // rounded, rather than filling its lines.
-func (tn *textNode) hugs(k int, st *Style) bool {
+func (tn *textNode) hugs(k int, st *cstyle) bool {
 	return st.Radius > 0 || st.padded()
 }
 
 // padded reports whether the style pads a run of text (Padding).
-func (st *Style) padded() bool {
+func (st *cstyle) padded() bool {
 	p := &st.Padding
 	return p.IsSet() && (p.Top > 0 || p.Right > 0 || p.Bottom > 0 || p.Left > 0)
 }
 
 // paintBackgrounds fills behind the runs that have a background: their
 // lines, or, padded or rounded, a box around their glyphs, on each line
-// they take.
+// they take. A run's TextBackground fills its lines under it, as a
+// Text's fills its own.
 func (tn *textNode) paintBackgrounds(p *Painter, l *text.Layout, x, y float32) {
 	start := 0
 	hugging := false
 	for k := range tn.spans {
+		if tn.skips(k) {
+			start = tn.ends[k]
+			continue
+		}
 		st := tn.spanStyle(k)
+		if st.TextBackground.IsSet() {
+			for _, r := range l.Selection(start, tn.ends[k]) {
+				p.Fill(Rect{x + r.X, y + r.Y, r.W, r.H}, st.TextBackground, 0)
+			}
+		}
 		if st.Background.IsSet() {
 			if tn.hugs(k, &st) {
 				hugging = true
@@ -285,7 +292,7 @@ func (tn *textNode) paintBackgrounds(p *Painter, l *text.Layout, x, y float32) {
 	for li := range l.Lines {
 		line := &l.Lines[li]
 		tn.glyphRuns(line, func(k, i, j int, x0, x1 float32) {
-			if k < 0 {
+			if k < 0 || tn.skips(k) {
 				return
 			}
 			st := tn.spanStyle(k)
@@ -314,9 +321,18 @@ func (tn *textNode) paintBackgrounds(p *Painter, l *text.Layout, x, y float32) {
 
 // lines returns how a run of style st draws its lines in a text drawing
 // them so.
-func (st *Style) lines(d lineDeco) lineDeco {
+func (st *cstyle) lines(d lineDeco) lineDeco {
 	if st.WavyUnderline || st.DottedUnderline {
 		d.wavy, d.dotted = st.WavyUnderline, st.DottedUnderline
+	} else {
+		// A run's false over the text's true: WavyUnderline(false) in a
+		// wavy text draws a straight line.
+		if st.has(sa.UWavyUnderline) {
+			d.wavy = false
+		}
+		if st.has(sa.UDottedUnderline) {
+			d.dotted = false
+		}
 	}
 	if st.DecorationColor.IsSet() {
 		d.color = st.DecorationColor
@@ -362,7 +378,8 @@ func (p *Painter) decoLines(l *text.Layout, x, y float32, tn *textNode, k int, d
 				case dc == text.Underline && d.dotted:
 					p.dots(st.X0, st.X1, st.Bottom, st.Bottom-st.Top, c)
 				default:
-					p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: st.X0, Y: st.Top, W: st.X1 - st.X0, H: st.Bottom - st.Top}, Color: sceneColor(c)})
+					p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: st.X0, Y: st.Top, W: st.X1 - st.X0, H: st.Bottom - st.Top}, Color: sceneColor(c),
+						Wide: p.wide(c, style.Color{}, style.Color{})})
 				}
 			}
 		}
@@ -393,7 +410,7 @@ func (p *Painter) wave(x0, x1, y, thick float32, c style.Color) {
 	length := thick * 6
 	y += amp
 	k := 2 * math.Pi / float64(length)
-	sc := sceneColor(c)
+	sc, wide := sceneColor(c), p.wide(c, style.Color{}, style.Color{})
 	for cx := float32(math.Floor(float64(x0))); cx < x1; cx++ {
 		a, b := max(cx, x0), min(cx+1, x1)
 		if b <= a {
@@ -403,7 +420,7 @@ func (p *Painter) wave(x0, x1, y, thick float32, c style.Color) {
 		mid := y - amp*float32(math.Sin(m*k))
 		slope := float64(amp) * k * math.Cos(m*k)
 		half := thick / 2 * float32(math.Sqrt(1+slope*slope))
-		p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: a, Y: mid - half, W: b - a, H: 2 * half}, Color: sc})
+		p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: a, Y: mid - half, W: b - a, H: 2 * half}, Color: sc, Wide: wide})
 	}
 }
 
@@ -412,7 +429,8 @@ func (p *Painter) wave(x0, x1, y, thick float32, c style.Color) {
 // are thicker.
 func (p *Painter) dots(x0, x1, bottom, thick float32, c style.Color) {
 	size := max(float32(math.Round(float64(thick))), 1)
+	wide := p.wide(c, style.Color{}, style.Color{})
 	for x := x0; x < x1; x += max(3*p.scale, 2*size) {
-		p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: x, Y: bottom - size, W: size, H: size}, Color: sceneColor(c)})
+		p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: x, Y: bottom - size, W: size, H: size}, Color: sceneColor(c), Wide: wide})
 	}
 }

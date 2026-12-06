@@ -63,7 +63,7 @@ func init() {
 	yes := func(name string) func(*migration) field {
 		return func(*migration) field { return field{name, ast.NewIdent("true")} }
 	}
-	for _, name := range []string{"Width", "Height", "MinWidth", "MinHeight", "MaxWidth", "MaxHeight", "Top", "Right", "Bottom", "Left"} {
+	for _, name := range []string{"Width", "Height", "MinWidth", "MinHeight", "MaxWidth", "MaxHeight", "Top", "Right", "Bottom", "Left", "Basis"} {
 		styleMethods[name] = length(name)
 		styleMethods[name+"Percent"] = percent(name)
 	}
@@ -79,10 +79,12 @@ func init() {
 	styleMethods["Column"] = set(value("Direction", "Vertical"))
 	styleMethods["Absolute"] = set(value("Position", "Absolute"))
 	styleMethods["Clip"] = set(value("Overflow", "Clip"))
+	styleMethods["ClipX"] = set(value("Overflow", "ClipX"))
+	styleMethods["ClipY"] = set(value("Overflow", "ClipY"))
 	styleMethods["Bold"] = set(value("FontWeight", "Bold"))
 	styleMethods["Italic"] = set(yes("Italic"))
 	styleMethods["NoWrap"] = set(yes("NoWrap"))
-	styleMethods["SingleLine"] = set(func(*migration) field { return field{"MaxLines", &ast.BasicLit{Kind: token.INT, Value: "1"}} })
+	styleMethods["SingleLine"] = set(yes("SingleLine"))
 	for _, name := range []string{"FixedLineHeight", "DecorationColor", "DecorationThickness", "UnderlineOffset", "TextBackground", "TabSize", "Ellipsis", "CaretColor", "SelectionColor", "PlaceholderColor", "CaretWidth"} {
 		styleMethods[name] = plain(name)
 	}
@@ -170,7 +172,7 @@ func init() {
 			return []field{{name, &ast.CallExpr{Fun: ast.NewIdent("int16"), Args: a}}}
 		}
 	}
-	// Gradients, held by pointer.
+	// Gradients, values as the old ui's.
 	styleMethods["Gradient"] = func(m *migration, a []ast.Expr) []field {
 		if len(a) != 3 {
 			return nil
@@ -179,18 +181,14 @@ func init() {
 		for i, name := range []string{"From", "To", "Angle"} {
 			lit.Elts = append(lit.Elts, &ast.KeyValueExpr{Key: ast.NewIdent(name), Value: a[i]})
 		}
-		return []field{{"Gradient", &ast.UnaryExpr{Op: token.AND, X: lit}}}
+		return []field{{"Gradient", lit}}
 	}
 	for _, name := range []string{"LinearGradient", "RadialGradient", "ConicGradient"} {
 		styleMethods[name] = func(m *migration, a []ast.Expr) []field {
 			if len(a) != 1 {
 				return nil
 			}
-			switch a[0].(type) {
-			case *ast.CompositeLit, *ast.Ident:
-				return []field{{"Gradient", &ast.UnaryExpr{Op: token.AND, X: a[0]}}}
-			}
-			return nil
+			return []field{{"Gradient", a[0]}}
 		}
 	}
 	styleMethods["BorderWidth"] = func(m *migration, a []ast.Expr) []field {
@@ -225,21 +223,46 @@ func init() {
 	}
 	styleMethods["Shrink"] = func(m *migration, a []ast.Expr) []field {
 		if len(a) == 1 {
-			if lit, ok := a[0].(*ast.BasicLit); ok && (lit.Value == "0" || lit.Value == "0.0") {
-				return []field{{"NoShrink", ast.NewIdent("true")}}
+			if lit, ok := a[0].(*ast.BasicLit); ok {
+				switch lit.Value {
+				case "0", "0.0":
+					return []field{{"NoShrink", ast.NewIdent("true")}}
+				case "1", "1.0":
+					return []field{} // elements shrink by default
+				}
 			}
+			return []field{{"Shrink", a[0]}}
 		}
-		return nil // shrinking by a factor is not in 1.0
+		return nil
 	}
-	styleMethods["Shadow"] = func(m *migration, a []ast.Expr) []field {
-		if len(a) != 5 {
+	// Shadows stack as the old calls added them (merge): the first is
+	// Shadow, those after it Shadows.
+	for _, inset := range []bool{false, true} {
+		name := "Shadow"
+		if inset {
+			name = "InsetShadow"
+		}
+		styleMethods[name] = func(m *migration, a []ast.Expr) []field {
+			if len(a) != 5 {
+				return nil
+			}
+			lit := &ast.CompositeLit{Type: m.styleValue("Shadow")}
+			for i, name := range []string{"X", "Y", "Blur", "Spread", "Color"} {
+				lit.Elts = append(lit.Elts, &ast.KeyValueExpr{Key: ast.NewIdent(name), Value: a[i]})
+			}
+			if inset {
+				lit.Elts = append(lit.Elts, &ast.KeyValueExpr{Key: ast.NewIdent("Inset"), Value: ast.NewIdent("true")})
+			}
+			return []field{{"Shadow", lit}}
+		}
+	}
+	// NoShadow takes the shadows before it away: none, as a list.
+	styleMethods["NoShadow"] = func(m *migration, a []ast.Expr) []field {
+		if len(a) != 0 {
 			return nil
 		}
-		lit := &ast.CompositeLit{Type: m.styleValue("Shadow")}
-		for i, name := range []string{"X", "Y", "Blur", "Spread", "Color"} {
-			lit.Elts = append(lit.Elts, &ast.KeyValueExpr{Key: ast.NewIdent(name), Value: a[i]})
-		}
-		return []field{{"Shadow", lit}}
+		return []field{{"Shadow", &ast.CompositeLit{Type: m.styleValue("Shadow")}},
+			{"Shadows", &ast.UnaryExpr{Op: token.AND, X: &ast.CompositeLit{Type: m.styleValue("Shadows")}}}}
 	}
 	styleMethods["Padding"] = func(m *migration, a []ast.Expr) []field {
 		if len(a) == 0 || len(a) == 3 || len(a) > 4 {
@@ -304,11 +327,11 @@ type sidePad struct {
 // lengths are the fields of ui.Style that are a style.Length.
 var lengths = set("Width", "Height", "MinWidth", "MinHeight", "MaxWidth", "MaxHeight", "Top", "Right", "Bottom", "Left", "Start", "End")
 
-// zeros rewrites the fields given a zero, which in a 1.0 Style means
-// "not set": a length of 0 is s.Px(0), a zero color s.Transparent, and
-// a number of 0 (a radius, a border's width) cannot be set, which a TODO
-// says. It returns fields unchanged but for those, and an empty but
-// non-nil slice when nothing is left.
+// zeros rewrites the fields given a zero, which in a Style means "not
+// set": a length of 0 is s.Px(0), a zero color s.Transparent, and a
+// number of 0 (a radius, a border's width) (0), which Attrs makes an
+// attribute of 0. It returns fields unchanged but for those, and an
+// empty but non-nil slice when nothing is left.
 func (m *migration) zeros(call *ast.CallExpr, fields []field) []field {
 	if fields == nil {
 		return nil
@@ -322,8 +345,9 @@ func (m *migration) zeros(call *ast.CallExpr, fields []field) []field {
 			if lengths[f.name] {
 				f.value = m.styleCall("Px", f.value)
 			} else {
-				m.todo(call, "a "+f.name+" of 0 sets nothing in a 1.0 ui.Style, where 0 means not set: the element's own "+f.name+" stays")
-				continue
+				// (0): a zero set, which the attributes' pass (Attrs)
+				// keeps as one, where a Style's 0 is none.
+				f.value = &ast.ParenExpr{X: f.value}
 			}
 		}
 		out = append(out, f)
@@ -389,6 +413,11 @@ func (m *migration) styleChain(call *ast.CallExpr) ast.Expr {
 		call.Args = []ast.Expr{m.styleCall("Pad", call.Args...)}
 		return call
 	}
+	if name == "PassThrough" && len(call.Args) == 0 {
+		// It takes whether it lets the pointer through, as IgnoreInput.
+		call.Args = []ast.Expr{ast.NewIdent("true")}
+		return call
+	}
 	if name == "Dividers" && len(call.Args) == 2 && !call.Ellipsis.IsValid() {
 		// A width and a color, as a rule.
 		call.Args = []ast.Expr{&ast.CompositeLit{Type: m.styleValue("Rule"), Lbrace: call.Args[0].Pos(), Elts: []ast.Expr{
@@ -396,6 +425,18 @@ func (m *migration) styleChain(call *ast.CallExpr) ast.Expr {
 			&ast.KeyValueExpr{Key: ast.NewIdent("Color"), Value: call.Args[1]},
 		}}}
 		return call
+	}
+	if (name == "Step" && len(call.Args) == 1 || name == "Vertical" && len(call.Args) == 0) && m.rootName(sel.X) == "SliderBase" {
+		// ui.SliderBase(…).Step(st).Vertical() → ui.SliderBase(…,
+		// ui.SliderOptions{Step: st, Orientation: ui.Vertical}).
+		if base := m.rootCall(sel.X); base != nil {
+			f := &ast.KeyValueExpr{Key: ast.NewIdent("Orientation"), Value: &ast.SelectorExpr{X: ast.NewIdent(m.ui), Sel: ast.NewIdent("Vertical")}}
+			if name == "Step" {
+				f = &ast.KeyValueExpr{Key: ast.NewIdent("Step"), Value: call.Args[0]}
+			}
+			m.sliderOptions(base).Elts = append(m.sliderOptions(base).Elts, f)
+			return sel.X
+		}
 	}
 	if name == "Draggable" && len(call.Args) == 2 {
 		if u, ok := call.Args[0].(*ast.UnaryExpr); ok && u.Op == token.AND {
@@ -421,7 +462,7 @@ func (m *migration) styleChain(call *ast.CallExpr) ast.Expr {
 	}
 	for _, a := range call.Args {
 		if m.changing(a, 0) {
-			m.todo(call, "."+name+"("+exprString(a)+") became a field of a ui.Style made once, as the view runs once: if it changes, give Style a function, .Style(func() ui.Style { return ui.Style{…} }), reading signals")
+			m.todo(call, "."+name+"("+exprString(a)+") became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s."+name+"(func() … {…}), or the style s.Dynamic(func() s.Attr {…})")
 			break
 		}
 	}
@@ -555,6 +596,9 @@ func (m *migration) merge(lit *ast.CompositeLit, fields []field) {
 				at = i
 			}
 		}
+		if f.name == "Shadow" && m.moreShadow(lit, at, f.value) {
+			continue
+		}
 		v := f.value
 		if sp, ok := v.(*sidePad); ok {
 			sides := [4]ast.Expr{zero(), zero(), zero(), zero()}
@@ -584,6 +628,48 @@ func (m *migration) merge(lit *ast.CompositeLit, fields []field) {
 			lit.Elts = append(lit.Elts, kv)
 		}
 	}
+}
+
+// moreShadow adds shadow after the shadows of lit, the first at at, as
+// the old Shadow and InsetShadow calls stacked them, and reports whether
+// it did: not for the first, nor after NoShadow, which it replaces.
+func (m *migration) moreShadow(lit *ast.CompositeLit, at int, shadow ast.Expr) bool {
+	empty := func(e ast.Expr) bool {
+		c, ok := e.(*ast.CompositeLit)
+		return ok && len(c.Elts) == 0
+	}
+	if at < 0 || empty(shadow) {
+		return false
+	}
+	rest := -1
+	for i, elt := range lit.Elts {
+		if elt.(*ast.KeyValueExpr).Key.(*ast.Ident).Name == "Shadows" {
+			rest = i
+		}
+	}
+	var list *ast.CompositeLit
+	if rest >= 0 {
+		u, ok := lit.Elts[rest].(*ast.KeyValueExpr).Value.(*ast.UnaryExpr)
+		if !ok || u.Op != token.AND {
+			return false
+		}
+		if list, ok = u.X.(*ast.CompositeLit); !ok {
+			return false
+		}
+	}
+	if empty(lit.Elts[at].(*ast.KeyValueExpr).Value) && (list == nil || len(list.Elts) == 0) {
+		// After NoShadow: the first again.
+		if rest >= 0 {
+			lit.Elts = append(lit.Elts[:rest], lit.Elts[rest+1:]...)
+		}
+		return false
+	}
+	if list == nil {
+		list = &ast.CompositeLit{Type: m.styleValue("Shadows")}
+		lit.Elts = append(lit.Elts, &ast.KeyValueExpr{Key: ast.NewIdent("Shadows"), Value: &ast.UnaryExpr{Op: token.AND, X: list}})
+	}
+	list.Elts = append(list.Elts, shadow)
+	return true
 }
 
 func zero() ast.Expr { return &ast.BasicLit{Kind: token.INT, Value: "0"} }
@@ -646,10 +732,18 @@ func replaceValue(v reflect.Value, fn func(ast.Expr) ast.Expr) {
 	}
 }
 
+// paintStyles are 0.x's style methods that 1.0's Element has as well, for
+// values that move at paint (ui/live.go): 0.x's calls, a value read as
+// the view is made, go into the element's Style all the same.
+var paintStyles = map[string]bool{"Opacity": true}
+
 // isMethod reports whether .name on the chain x is a method of 1.0: of
 // the element the chain's function makes, for a name some elements have
 // a method of and others take as a style (stylesElsewhere).
 func (m *migration) isMethod(name string, x ast.Expr) bool {
+	if paintStyles[name] {
+		return false
+	}
 	if makers, ok := stylesElsewhere[name]; ok {
 		return makers[m.rootName(x)]
 	}
@@ -799,4 +893,36 @@ func (m *migration) topLevel(spec *ast.ValueSpec) bool {
 		}
 	}
 	return false
+}
+
+// rootCall returns the call of ui that the chain e starts with, nil for
+// none.
+func (m *migration) rootCall(e ast.Expr) *ast.CallExpr {
+	for {
+		call, ok := e.(*ast.CallExpr)
+		if !ok {
+			return nil
+		}
+		if m.isUI(call.Fun, "") {
+			return call
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return nil
+		}
+		e = sel.X
+	}
+}
+
+// sliderOptions returns the ui.SliderOptions literal ending the arguments
+// of a call of ui.SliderBase, added if it has none.
+func (m *migration) sliderOptions(call *ast.CallExpr) *ast.CompositeLit {
+	if n := len(call.Args); n > 0 {
+		if lit, ok := call.Args[n-1].(*ast.CompositeLit); ok && m.isUI(lit.Type, "SliderOptions") {
+			return lit
+		}
+	}
+	lit := &ast.CompositeLit{Type: &ast.SelectorExpr{X: ast.NewIdent(m.ui), Sel: ast.NewIdent("SliderOptions")}, Lbrace: call.Rparen, Rbrace: call.Rparen}
+	call.Args = append(call.Args, lit)
+	return lit
 }

@@ -12,8 +12,8 @@ import (
 // around it.
 func popoverApp(open *Signal[bool], clicks *[]string) func() {
 	return func() {
-		Column().Style(Style{Padding: style.Pad(20), Gap: 10, Align: style.Start}).Children(func() {
-			Row().Style(Style{Gap: 200}).Children(func() {
+		Column().Style(style.Padding(20), style.Gap(10), style.Align(style.Start)).Children(func() {
+			Row().Style(style.Gap(200)).Children(func() {
 				more := Button("More").OnClick(func() { open.Set(!open.Peek()) })
 				Popover(more, open, func(panel Element) {
 					Button("Rename").OnClick(func() { *clicks = append(*clicks, "rename"); open.Set(false) })
@@ -95,7 +95,7 @@ func TestPopoverOnlyMakesItsNodes(t *testing.T) {
 		t.Errorf("closing the popover laid out or painted: %+v", d)
 	}
 	tt.Advance(time.Second)
-	if d := diff(tt.Stats(), before); d.Measured != 0 || d.Arranged != 0 || d.Painted > 5 {
+	if d := diff(tt.Stats(), before); d.Measured != 0 || d.Arranged != 0 || d.Painted > 5*d.Frames {
 		t.Errorf("the popover going laid out or painted: %+v", d)
 	}
 	if tt.Animating() || len(tt.e.layers) != 0 {
@@ -106,10 +106,10 @@ func TestPopoverOnlyMakesItsNodes(t *testing.T) {
 func TestPopoverFlips(t *testing.T) {
 	open := NewSignal(true)
 	tt := NewTester(func() {
-		Column().Style(Style{Height: style.Fill, Justify: style.End, Align: style.End}).Children(func() {
+		Column().Style(style.Height(style.Fill), style.Justify(style.End), style.Align(style.End)).Children(func() {
 			b := Button("Anchor")
 			Popover(b, open, func(panel Element) {
-				panel.Style(Style{Width: 200, Height: 100}).Label("Panel")
+				panel.Style(style.Width(200), style.Height(100)).Label("Panel")
 				Text("In the panel")
 			})
 		})
@@ -173,8 +173,12 @@ func TestDialog(t *testing.T) {
 			t.Error("assistive technology sees behind the dialog")
 		}
 	}
-	// A click behind is the backdrop's, which closes the dialog.
-	tt.Click("Behind")
+	// A click behind is the backdrop's, which closes the dialog: Click
+	// says the backdrop covers it.
+	if err := tt.Click("Behind"); err == nil {
+		t.Error("Click clicked a button the dialog's backdrop covers")
+	}
+	tt.ClickAt(box(t, tt, "Behind").Center())
 	if len(got) != 0 || open.Peek() {
 		t.Errorf("behind the dialog: %q, open %v", got, open.Peek())
 	}
@@ -221,7 +225,7 @@ func TestAlertDialog(t *testing.T) {
 
 func TestTooltip(t *testing.T) {
 	tt := NewTester(func() {
-		Row().Style(Style{Padding: style.Pad(60, 20), Gap: 0, Align: style.Start}).Children(func() {
+		Row().Style(style.Padding(60, 20), style.Align(style.Start)).Children(func() {
 			Button("Save").Tooltip("Saves the file")
 			Button("Open").Tooltip("Opens a file")
 			Button("Plain")
@@ -278,7 +282,7 @@ func TestTooltip(t *testing.T) {
 // not show.
 func TestTooltipLeftBeforeDelay(t *testing.T) {
 	tt := NewTester(func() {
-		Column().Style(Style{Padding: style.Pad(40), Align: style.Start}).Children(func() {
+		Column().Style(style.Padding(40), style.Align(style.Start)).Children(func() {
 			Button("Drawn menus").Tooltip("Draw every menu in the window")
 		})
 	}, 400, 200)
@@ -295,7 +299,7 @@ func TestTooltipLeftBeforeDelay(t *testing.T) {
 
 func TestTooltipInnermostAndDisabled(t *testing.T) {
 	tt := NewTester(func() {
-		Column().Style(Style{Padding: style.Pad(60, 20), Align: style.Start}).Tooltip("Outer tip").Children(func() {
+		Column().Style(style.Padding(60, 20), style.Align(style.Start)).Tooltip("Outer tip").Children(func() {
 			Button("Commit").Disabled(true).Tooltip("Stage changes to commit them")
 			Text("plain text")
 		})
@@ -322,7 +326,7 @@ func TestTooltipThemeDelayAndBudget(t *testing.T) {
 		th := *c.Theme()
 		th.TooltipDelay = 200 * time.Millisecond
 		c.SetTheme(&th)
-		Column().Style(Style{Padding: style.Pad(60, 20), Align: style.Start}).Children(func() {
+		Column().Style(style.Padding(60, 20), style.Align(style.Start)).Children(func() {
 			for i := range 100 {
 				Button("b" + string(rune('a'+i%26)) + string(rune('a'+i/26)))
 			}
@@ -340,15 +344,15 @@ func TestTooltipThemeDelayAndBudget(t *testing.T) {
 		t.Fatal("no tip after the theme's delay")
 	}
 	d := diff(tt.Stats(), before)
-	if d.Made != 2 || d.Arranged > 1 || d.Painted > 2 {
-		t.Errorf("showing a tip: %+v, want its two nodes alone made, laid out and painted", d)
+	if d.Made != 2 || d.Arranged > 1 || d.Painted > 2*d.Frames {
+		t.Errorf("showing a tip: %+v, want its two nodes alone made, laid out and painted, a frame each refresh as it fades in", d)
 	}
 }
 
 func TestDialogClosesOnEscapeOverAShownTooltip(t *testing.T) {
 	open := NewSignal(false)
 	tt := NewTester(func() {
-		Column().Style(Style{Padding: style.Pad(40)}).Children(func() {
+		Column().Style(style.Padding(40)).Children(func() {
 			Button("row").Tooltip("A row's tooltip")
 		})
 		Dialog(open, func(panel Element) {
@@ -384,7 +388,7 @@ func TestListInDialogFollowsItems(t *testing.T) {
 			shown := NewSignalFunc([]string{"a", "b", "c"}, nil)
 			List(shown, func(s string) string { return s }, func(s string, r ListRow) {
 				Text("row " + s)
-			}).Style(Style{Height: style.Px(200)})
+			}).Style(style.Height(200))
 			Watch(q.Get, func(x, _ string) {
 				if x != "" {
 					shown.Set([]string{"x", "y"})
@@ -396,5 +400,91 @@ func TestListInDialogFollowsItems(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("row x") || tt.HasText("row a") {
 		t.Errorf("the list shows %v", tt.Texts())
+	}
+}
+
+// DialogFor shows a dialog for each value its signal holds but the zero
+// value, made from that value, and dismissing it clears the signal.
+func TestDialogFor(t *testing.T) {
+	type contact struct{ name string }
+	ada, bob := &contact{"Ada"}, &contact{"Bob"}
+	editing := NewSignal[*contact](nil)
+	var made []string
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Button("Edit Ada").OnClick(func() { editing.Set(ada) })
+			Button("Behind")
+		})
+		DialogFor(editing, func(c *contact, panel Element) {
+			made = append(made, c.name)
+			Text("Editing " + c.name)
+			Button("Done").OnClick(func() { editing.Set(nil) })
+		})
+	}, 400, 400)
+	if tt.HasText("Editing") || len(made) != 0 {
+		t.Fatalf("a dialog shows for nil: made %q", made)
+	}
+	if err := tt.Click("Edit Ada"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Editing Ada") || !tt.Focused("Done") {
+		t.Fatalf("no dialog for Ada with the focus: %q", tt.Texts())
+	}
+	tt.Key(0, KeyEscape)
+	if editing.Peek() != nil || tt.HasText("Editing Ada") {
+		t.Fatalf("Escape left %v editing", editing.Peek())
+	}
+	if !tt.Focused("Edit Ada") {
+		t.Error("the focus did not go back to Edit Ada")
+	}
+	// Another value while it shows: a dialog for it.
+	handle(func() { editing.Set(ada) })
+	tt.Frame()
+	handle(func() { editing.Set(bob) })
+	tt.Frame()
+	if !tt.HasText("Editing Bob") || tt.HasText("Editing Ada") || !tt.Focused("Done") {
+		t.Fatalf("after Bob replaced Ada: %q", tt.Texts())
+	}
+	if !slices.Equal(made, []string{"Ada", "Ada", "Bob"}) {
+		t.Errorf("made %q", made)
+	}
+	// The same value again makes nothing anew.
+	handle(func() { editing.Set(bob) })
+	tt.Frame()
+	if len(made) != 3 {
+		t.Errorf("the same value made the dialog anew: %q", made)
+	}
+	// A button inside clears it; a press outside does too.
+	tt.Click("Done")
+	if editing.Peek() != nil || tt.HasText("Editing Bob") {
+		t.Fatalf("Done left %v editing", editing.Peek())
+	}
+	if !tt.Focused("Edit Ada") {
+		t.Error("the focus did not go back to Edit Ada after the dialogs")
+	}
+	handle(func() { editing.Set(ada) })
+	tt.Frame()
+	tt.ClickAt(box(t, tt, "Behind").Center())
+	if editing.Peek() != nil || tt.HasText("Editing Ada") {
+		t.Fatalf("a press outside left %v editing", editing.Peek())
+	}
+
+	// An ID is "" while nothing shows.
+	id := NewSignal("")
+	tt = NewTester(func() {
+		DialogFor(id, func(v string, panel Element) { Text("Row " + v) })
+	}, 300, 300)
+	if tt.HasText("Row") {
+		t.Fatal("a dialog shows for \"\"")
+	}
+	handle(func() { id.Set("7") })
+	tt.Frame()
+	if !tt.HasText("Row 7") {
+		t.Fatalf("no dialog for 7: %q", tt.Texts())
+	}
+	handle(func() { id.Set("") })
+	tt.Frame()
+	if tt.HasText("Row") {
+		t.Fatal("clearing the ID left the dialog")
 	}
 }

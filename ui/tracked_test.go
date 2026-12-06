@@ -6,7 +6,8 @@ import (
 )
 
 // A binding reading the window's theme, preferences, zoom, language,
-// modifier keys or direction runs again when they change; the view reads them once.
+// modifier keys or direction runs again when they change; the view reads
+// them once.
 func TestContextGettersTrack(t *testing.T) {
 	var made int
 	var ctx *Context

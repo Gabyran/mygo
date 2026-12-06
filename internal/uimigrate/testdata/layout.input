@@ -29,3 +29,12 @@ func fills(c *ui.Context) ui.Element {
 		ui.Box(c).LinearGradient(ui.LinearGradient{From: blue, To: blue, Angle: 180})
 	})
 }
+
+func shrinking(c *ui.Context) ui.Element {
+	ui.Text(c, "title").Shrink(1).Bold()
+	ui.Text(c, "count").Shrink(0)
+	ui.Text(c, "path").Shrink(2)
+	ui.Box(c).Basis(120).Grow(1)
+	ui.Box(c).BasisPercent(50)
+	return ui.Row(c).Shrink(1)
+}

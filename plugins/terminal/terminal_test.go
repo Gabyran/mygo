@@ -1556,6 +1556,9 @@ func TestOptionAsAltDropsText(t *testing.T) {
 		} else {
 			v.keyDown(ui.KeyEvent{Mods: mods, Key: key})
 			if dead {
+				if !v.RefusesComposition() {
+					t.Error("the dead key's composition after a key sent as Alt is not refused")
+				}
 				v.Compose(text, 1, false, 0, 0)
 				composing = v.preedit != ""
 			} else {
@@ -2894,7 +2897,7 @@ func TestPointerShape(t *testing.T) {
 	tt := newTester(func() { show(term) }, 400, 200)
 	tt.Frame()
 	tt.Move(cellCenter(term, 1, 0))
-	step := func(feed string, mods ui.Modifiers, want style.Cursor, why string) {
+	step := func(feed string, mods ui.Modifiers, want style.CursorShape, why string) {
 		t.Helper()
 		term.Feed([]byte(feed))
 		tt.HoldModifiers(mods)
@@ -3161,7 +3164,7 @@ func TestTransparentProgramBackground(t *testing.T) {
 	}
 	defer term.Close()
 	tt := newTester(func() {
-		ui.Box().Style(ui.Style{Width: style.Fill, Height: style.Fill, Background: style.RGB(0, 0, 255)}).Children(func() { View(term).Style(fill) })
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(0, 0, 255))).Children(func() { View(term).Style(fill) })
 	}, 400, 200)
 	at := func() style.Color {
 		c := tt.Image().RGBAAt(int(300*term.v.scale), int(150*term.v.scale))
@@ -3327,5 +3330,33 @@ func TestOnDrop(t *testing.T) {
 	tt.Frame()
 	if s := conn.take(term); !strings.Contains(s, "b.txt") {
 		t.Errorf("a drop OnDrop left pasted %q", s)
+	}
+}
+
+// The window losing the keyboard mid-selection ends the selection: back,
+// the pointer moving with no button held selects nothing more.
+func TestBlurEndsSelecting(t *testing.T) {
+	loadLib(t)
+	term, err := New(Options{Conn: newPipe()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte("hello world"))
+	tt := newTester(func() { show(term) }, 400, 200)
+	x0, y0 := cellCenter(term, 0, 0)
+	x1, y1 := cellCenter(term, 4, 0)
+	tt.Press(x0-2, y0)
+	tt.Move(x1+2, y1)
+	tt.SetFocused(false)
+	if term.v.selecting {
+		t.Error("still selecting after the window lost the keyboard")
+	}
+	tt.SetFocused(true)
+	x2, _ := cellCenter(term, 9, 0)
+	tt.Move(x2, y1)
+	tt.Command("copy")
+	if got := tt.Clipboard(); got != "hello" {
+		t.Errorf("the selection followed the pointer with no button held: %q", got)
 	}
 }

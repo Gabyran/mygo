@@ -10,7 +10,7 @@ import (
 
 // collapsibleLooks are the looks of the widgets of this file, under the app's, made
 // as the first is.
-type collapsibleLooks struct{ collapsibleTrigger, collapsiblePanel, accordionStyle, accordionTrigger, accordionPanel, accordionRule Style }
+type collapsibleLooks struct{ collapsibleTrigger, collapsiblePanel, accordionStyle, accordionTrigger, accordionPanel, accordionRule style.Attr }
 
 var collapsibleLooksMade *collapsibleLooks
 
@@ -18,23 +18,23 @@ var collapsibleLooksMade *collapsibleLooks
 // over 200 ms, at once where the desktop asks for less motion.
 var (
 	panelMotion = &Transition{Animation: Animation{Duration: 200 * time.Millisecond, Ease: EaseOut}}
-	collapsed   = &Style{Collapse: true}
+	collapsed   = &lazyStyle{make: func() style.Attr { return style.Collapse(true) }}
 )
 
 func collapsibleLooksOf() *collapsibleLooks {
 	return looks(&collapsibleLooksMade, func() *collapsibleLooks {
 		return &collapsibleLooks{
-			collapsibleTrigger: Style{Direction: style.Horizontal, Align: style.Center, Gap: 4, Padding: style.Pad(4, 8, 4, 2), Radius: 6,
-				AlignSelf: style.Start, NoShrink: true, NoWrap: true, Hover: &Style{Background: style.Palette.SurfaceHover}},
-			collapsiblePanel: Style{Padding: style.Pad(4, 0, 4, 22), Gap: 8, NoShrink: true,
-				Transition: panelMotion, Enter: collapsed, Exit: collapsed},
-			accordionStyle: Style{Radius: 6, BorderWidth: 1, BorderColor: style.Palette.Border, Overflow: style.Clip},
-			accordionTrigger: Style{Direction: style.Horizontal, Align: style.Center, Gap: 8, Padding: style.Pad(10, 12), NoShrink: true,
-				Hover: &Style{Background: style.Palette.SurfaceHover}},
-			accordionPanel: Style{Padding: style.Pad(0, 12, 12, 12), Gap: 8, NoShrink: true,
-				Transition: panelMotion, Enter: collapsed, Exit: collapsed},
+			collapsibleTrigger: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(4), style.Padding(4, 8, 4, 2), style.Radius(6),
+				style.AlignSelf(style.Start), style.NoShrink(true), style.NoWrap(true), style.Hover(style.Background(style.Palette.SurfaceHover))),
+			collapsiblePanel: style.Of(style.Padding(4, 0, 4, 22), style.Gap(8), style.NoShrink(true),
+				Animate(panelMotion), style.Enter(collapsed.get()), style.Exit(collapsed.get())),
+			accordionStyle: style.Of(style.Radius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Overflow(style.Clip)),
+			accordionTrigger: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Padding(10, 12), style.NoShrink(true),
+				style.Hover(style.Background(style.Palette.SurfaceHover))),
+			accordionPanel: style.Of(style.Padding(0, 12, 12, 12), style.Gap(8), style.NoShrink(true),
+				Animate(panelMotion), style.Enter(collapsed.get()), style.Exit(collapsed.get())),
 			// accordionRule is the line between an accordion's sections.
-			accordionRule: Style{Height: 1, Background: style.Palette.Border, NoShrink: true},
+			accordionRule: style.Of(style.Height(1), style.Background(style.Palette.Border), style.NoShrink(true)),
 		}
 	})
 }
@@ -58,11 +58,11 @@ func (d *disclosure) describe(n *platform.AccessNode) {
 // right turned by closed degrees clockwise while closed and by open
 // while open, turning between them as the panel opens and closes, as
 // Finder's do: right to left it points left, turned the other way.
-func disclosureTrigger(c *Context, open *Signal[bool], acc nodeID, st Style, closed, opened float32, children func(arrow func())) Element {
+func disclosureTrigger(c *Context, open *Signal[bool], acc nodeID, st style.Attr, closed, opened float32, children func(arrow func())) Element {
 	tr := disclosureBase(c, open, acc).baseStyle(st)
 	tr.Children(func() {
 		children(func() {
-			arrow := c.add(kindBox).baseStyle(Style{Width: 16, Height: 16, NoShrink: true})
+			arrow := c.add(kindBox).baseStyle(style.Width(16), style.Height(16), style.NoShrink(true))
 			turn := newTween(b2f(open.Peek()))
 			arrow.Draw(func(p *Painter, r Rect) {
 				f := turn.at(p, 200*time.Millisecond)
@@ -102,12 +102,12 @@ func disclosurePath(r Rect, deg float32, rtl bool) *Path {
 // disclosureBase makes the trigger of a collapsible without a look.
 func disclosureBase(c *Context, open *Signal[bool], acc nodeID) Element {
 	e := c.e
-	tr := c.add(kindBox).Focusable().Role(RoleDisclosure)
+	tr := c.add(kindBox).baseStyle(keptRow.get()).Focusable().Role(RoleDisclosure)
 	id := tr.id
 	e.x(id).widget = &disclosure{open: open, acc: acc}
 	tr.OnClick(func() {
 		if acc == 0 || !e.disabledIn(id, acc) {
-			open.Set(!open.Peek())
+			setByUser(e, id, open, !open.Peek())
 		}
 	})
 	Effect(func() {
@@ -128,7 +128,7 @@ type CollapsibleParts struct {
 }
 
 // CollapsibleBase returns a collapsible without a look, open while open
-// is true: Trigger opens and closes it as a click, Enter or Space
+// is true: Trigger, a row, opens and closes it as a click, Enter or Space
 // activates it, and assistive technology sees it as a disclosure,
 // expanded while open; Panel shows what it makes while open. Collapsible
 // is CollapsibleBase with the theme's look: an arrow beside a label.
@@ -146,7 +146,7 @@ func CollapsibleBase(open *Signal[bool]) *CollapsibleParts {
 // closes. Make it after Trigger, in the same parent.
 func (p *CollapsibleParts) Panel(fn func(panel Element)) {
 	Show(p.open, func() {
-		panel := Column()
+		panel := Column().baseStyle(style.NoShrink(true))
 		panel.Children(func() { fn(panel) })
 	})
 }
@@ -184,12 +184,12 @@ func (a *AccordionParts) Item(open *Signal[bool]) *CollapsibleParts {
 //	})
 func Collapsible(label string, open *Signal[bool], fn func()) Element {
 	c := cur()
-	root := Column().baseStyle(Style{NoShrink: true})
+	root := Column().baseStyle(style.NoShrink(true))
 	root.Children(func() {
 		disclosureTrigger(c, open, 0, collapsibleLooksOf().collapsibleTrigger, 0, 90, func(arrow func()) {
 			arrow()
-			Text(label)
-		}).Label(label)
+			Text(label).Style(style.SingleLine(true))
+		}).Label(label).OnChange(func() { c.e.userChanged(root.id) })
 		Show(open, func() { Column().baseStyle(collapsibleLooksOf().collapsiblePanel).Children(fn) })
 	})
 	return root
@@ -285,15 +285,15 @@ func AccordionItem(title string, open *Signal[bool], fn func()) Element {
 	e := c.e
 	acc, accID := widgetOf[*accordionState](e, c.parent)
 	first := acc == nil || len(acc.heads(e)) == 0
-	item := Column().baseStyle(Style{NoShrink: true, Disabled: &Style{Opacity: style.Frac(0.45)}})
+	item := Column().baseStyle(style.NoShrink(true))
 	item.Children(func() {
 		if !first {
 			Box().baseStyle(collapsibleLooksOf().accordionRule)
 		}
 		disclosureTrigger(c, open, accID, collapsibleLooksOf().accordionTrigger, 90, 270, func(arrow func()) {
-			Text(title).Style(Style{Grow: 1, FontWeight: style.Medium})
+			Text(title).Style(style.Grow(1), style.FontWeight(style.Medium))
 			arrow()
-		}).Label(title)
+		}).Label(title).OnChange(func() { e.userChanged(item.id) })
 		Show(open, func() { Column().baseStyle(collapsibleLooksOf().accordionPanel).Children(fn) })
 	})
 	return item

@@ -9,12 +9,12 @@ import (
 )
 
 var (
-	overlaysRow = ui.Style{Direction: s.Horizontal, Gap: 10, Align: s.Center}
-	menuEntry   = ui.Style{Padding: s.Pad(6, 12), Radius: 5, Width: 180, Cursor: s.CursorPointer,
-		Hover: &ui.Style{Background: s.Palette.Accent, TextColor: s.Palette.AccentText}}
-	cardBox = ui.Style{Direction: s.Horizontal, Gap: 4, Align: s.Center, Padding: s.Pad(2, 2, 2, 12), Radius: 6,
-		BorderWidth: 1, BorderColor: s.Palette.Border}
-	more = ui.Style{Padding: s.Pad(4), Radius: 6, Hover: &ui.Style{Background: s.Palette.SurfaceHover}}
+	overlaysRow = s.Of(s.Direction(s.Horizontal), s.Gap(10), s.Align(s.Center))
+	menuEntry   = s.Of(s.Padding(6, 12), s.Radius(5), s.Width(180), s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText)))
+	cardBox = s.Of(s.Direction(s.Horizontal), s.Gap(4), s.Align(s.Center), s.Padding(s.Pad(2, 2, 2, 12).Logical()), s.Radius(6),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	more = s.Of(s.Padding(4), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)))
 )
 
 func (g *gallery) overlays() {
@@ -57,6 +57,21 @@ func (g *gallery) overlays() {
 					Children(func() { ui.Icon(dotsIcon) })
 			})
 			ui.Button("Hover me").Tooltip("Tooltips show after the pointer rests a moment.")
+			// A preview of what a mention points to, as the pointer rests on
+			// it: the pointer can move into the card and click its link.
+			author := ui.Link("@ada", "https://en.wikipedia.org/wiki/Ada_Lovelace")
+			ui.PreviewCard(author, func(panel ui.Element) {
+				panel.Style(s.Width(260))
+				ui.Row().Style(overlaysRow).Children(func() {
+					ui.Avatar("Ada Lovelace", nil)
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("Ada Lovelace").Style(s.FontWeight(s.Bold))
+						ui.Text("Mathematician · London").Style(small)
+					})
+				})
+				ui.Text("Wrote the first program for the Analytical Engine.")
+				ui.Link("Read more", "https://en.wikipedia.org/wiki/Ada_Lovelace")
+			})
 			ui.Button("Alert").OnClick(func() { alert.Set(true) })
 			ui.Button("Delete a note").OnClick(func() {
 				notes.Update(dec)

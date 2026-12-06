@@ -9,7 +9,7 @@ import (
 
 // poseMatrix returns the pose p of an element whose box is r, moved by
 // (dx, dy) more, as a map of window DIPs, and whether it moves anything.
-func poseMatrix(p *style.Pose, r Rect, dx, dy float32) (scene.Affine, bool) {
+func poseMatrix(p *style.Transform, r Rect, dx, dy float32) (scene.Affine, bool) {
 	tx := p.X + p.XPercent/100*r.W + dx
 	ty := p.Y + p.YPercent/100*r.H + dy
 	s := p.Scale
@@ -59,12 +59,17 @@ func poseMatrix(p *style.Pose, r Rect, dx, dy float32) (scene.Affine, bool) {
 // behind the viewer shows nothing (a singular map). Of the 4×4 transform,
 // as the plane has z = 0 and its z is not shown, only the rows and columns
 // of x, y and w count.
-func pose3D(p *style.Pose, m scene.Affine) scene.Affine {
-	sy, cy := math.Sincos(float64(p.RotateY) * math.Pi / 180)
-	sx, cx := math.Sincos(float64(p.RotateX) * math.Pi / 180)
+func pose3D(p *style.Transform, m scene.Affine) scene.Affine {
+	sy, cy := sincosDeg(p.RotateY)
+	sx, cx := sincosDeg(p.RotateX)
 	var k float64
 	if p.Perspective > 0 {
 		k = -1 / float64(p.Perspective)
+		if cy == 0 || cx == 0 {
+			// Edge-on, a line, which the map's translations would
+			// round into one of no width that has an inverse.
+			return scene.Affine{Set: true}
+		}
 	}
 	// q, by rows of x, y and w, has 0 where the plane's z and w are 0.
 	q0, q1, q4, q6, q7, q8 := cy, sy*sx, cx, -k*sy, k*cy*sx, k*float64(p.Z)+1
@@ -98,4 +103,21 @@ func pose3D(p *style.Pose, m scene.Affine) scene.Affine {
 		r.Behind = true
 	}
 	return r
+}
+
+// sincosDeg returns the sine and the cosine of deg degrees, exact at
+// whole quarter turns, as scene.Rotation turns: a plane turned edge-on is
+// a line, which nothing is under, not one a rounding error wide.
+func sincosDeg(deg float32) (sin, cos float64) {
+	switch math.Remainder(float64(deg), 360) {
+	case 0:
+		return 0, 1
+	case 90:
+		return 1, 0
+	case -90:
+		return -1, 0
+	case 180, -180:
+		return 0, -1
+	}
+	return math.Sincos(float64(deg) * math.Pi / 180)
 }

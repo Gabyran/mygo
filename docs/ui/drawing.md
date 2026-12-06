@@ -4,7 +4,7 @@
 and before its children, with a `*ui.Painter` in DIPs of the window:
 
 ```go
-ui.Box().Style(ui.Style{Height: 120}).Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Height(120)).Draw(func(p *ui.Painter, r ui.Rect) {
 	var wave ui.Path
 	for i := 0; i <= 100; i++ {
 		x := r.X + r.W*float32(i)/100
@@ -26,7 +26,7 @@ and call `el.Repaint()` when what it draws changes, for example from a
 
 ```go
 var box ui.Element
-ui.Box().Ref(&box).Style(ui.Style{Height: 40}).Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Ref(&box).Style(s.Height(40)).Draw(func(p *ui.Painter, r ui.Rect) {
 	p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * float32(level.Peek()), H: r.H}, s.Palette.Accent, 4)
 })
 ui.Effect(func() {
@@ -157,8 +157,8 @@ Lay out a paragraph with `p.ShapeText(text, style, width)` (or
 it with `p.Text(layout, x, y, color)`:
 
 ```go
-ui.Box().Style(ui.Style{Width: 200, Height: 40}).Draw(func(p *ui.Painter, r ui.Rect) {
-	l := p.ShapeText("42%", ui.Style{FontWeight: s.Semibold}, 0)
+ui.Box().Style(s.Width(200), s.Height(40)).Draw(func(p *ui.Painter, r ui.Rect) {
+	l := p.ShapeText("42%", s.FontWeight(s.Semibold), 0)
 	p.Text(l, r.X+(r.W-l.Width)/2, r.Y+(r.H-l.Height)/2, s.Palette.TextMuted)
 })
 ```
@@ -166,6 +166,26 @@ ui.Box().Style(ui.Style{Width: 200, Height: 40}).Draw(func(p *ui.Painter, r ui.R
 `p.TextColored(layout, x, y, baseColor, colorAt)` overrides per-rune
 colors, and `p.Decorate(layout, x, y, from, to, color, underline, strike)`
 draws underlines and strikethroughs over a rune range.
+
+`p.RichText(x, y, width, spans...)` paints `[]ui.Span` as a `RichText`
+shows them, in the theme's font and text color where the spans leave
+them, and returns the size it took: each span's `Background` (padded
+and rounded by its `Padding` and `Radius`), `TextColor`, `Underline`,
+`Strikethrough` (wavy, dotted, in its `DecorationColor`), `TextShadow`
+and `TextStroke`. `p.TextSpans(layout, spans, x, y, color)` paints a
+layout of `ui.ShapeRichText` or `ui.ShapeRichTextWith` so, with its
+spans:
+
+```go
+spans := []ui.Span{
+	{Text: "⌘K", Style: s.Of(s.Background(s.Palette.Surface), s.Padding(0, 4), s.Radius(4))},
+	{Text: " to search", Style: s.TextColor(s.Palette.TextMuted)},
+}
+ui.Box().Style(s.Height(24)).Draw(func(p *ui.Painter, r ui.Rect) {
+	l := ui.ShapeRichText(spans, s.FontSize(12), 0)
+	p.TextSpans(l, spans, r.X+(r.W-l.Width)/2, r.Y, s.Palette.Text)
+})
+```
 
 For grid-based text such as a terminal, `ui.Shape(str, font)` shapes a
 single line with `ui.Font` (`Family`, `Size`, `Weight`, `Italic`,
@@ -251,7 +271,7 @@ scaled up crisply:
 ```go
 grid := ui.NewCanvas(400, 300) // pixels
 drawn := false
-ui.Box().Style(ui.Style{Width: 400, Height: 300}).Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Width(400), s.Height(300)).Draw(func(p *ui.Painter, r ui.Rect) {
 	if !drawn {
 		drawn = true
 		grid.Draw(p, func(cp *ui.Painter) {
@@ -306,7 +326,7 @@ Inside `Draw`:
   frame:
 
 ```go
-ui.Box().Style(ui.Style{Height: 4}).Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Height(4)).Draw(func(p *ui.Painter, r ui.Rect) {
 	if p.ReduceMotion() {
 		p.Fill(r, s.Palette.Accent, 2)
 		return
@@ -328,7 +348,24 @@ rather than at each refresh (120 a second on ProMotion displays), and
 has the display refresh as often where it can (macOS), for less power.
 The rate rounds up to one the display shows evenly: 60, 40 or 30 a
 second of a 120 Hz display's. The window draws at the fastest anything
-in it asks for. For
+in it asks for.
+
+`p.RepaintAfter(d)` paints the element again `d` from now, for a drawing
+that changes then and not before, as a clock showing minutes or a
+spinner stepping 8 times a second: that frame paints it alone, without
+running bindings or laying out. Call it each time `Draw` paints, for
+the next change; the earliest time asked for in one painting wins.
+Tests move the time with `tt.Advance(d)`:
+
+```go
+ui.Box().Draw(func(p *ui.Painter, r ui.Rect) {
+	now := p.Now()
+	app.drawClock(p, r, now)
+	p.RepaintAfter(now.Truncate(time.Minute).Add(time.Minute).Sub(now))
+})
+```
+
+For
 simulations and drawings that step state every frame, use a frame loop
 (`ui.OnFrame`, see [Motion](motion.md#frame-loops)) that calls
 `Repaint`.

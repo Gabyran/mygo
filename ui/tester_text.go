@@ -16,7 +16,9 @@ func (t *Tester) ClickCount(p Point, clicks int) {
 }
 
 // Compose shows s as what an input method composes in the element with
-// the focus, its caret caret runes in; Type commits it. Nothing is
+// the focus, its caret caret runes in; Type commits it, an empty s gives
+// it up. Keys pressed meanwhile without Ctrl or Super go to the input
+// method, as each platform's filter of input methods has them. Nothing is
 // composed while the element turned input methods off, as on the
 // desktop.
 func (t *Tester) Compose(s string, caret int) {
@@ -30,6 +32,22 @@ func (t *Tester) Compose(s string, caret int) {
 // TextInputState returns what the window last told input methods of the
 // text being edited.
 func (t *Tester) TextInputState() platform.TextInputState { return t.h.input }
+
+// TextInputActive reports whether the focused element takes text, typed
+// or composed, and whether it turned input methods off (a read-only
+// input, a TextInputClient's NoInputMethod), as the window tells the
+// system.
+func (t *Tester) TextInputActive() (active, noInputMethod bool) {
+	return t.h.input.Active, t.h.input.NoInputMethod
+}
+
+// TextCaret returns where input methods compose, and whether one would:
+// the caret of the focused text input, in the surface's coordinates,
+// and not while it turned them off.
+func (t *Tester) TextCaret() (Rect, bool) {
+	c := t.h.input.Caret
+	return Rect{X: float32(c.X), Y: float32(c.Y), W: float32(c.W), H: float32(c.H)}, t.h.input.Active && !t.h.input.NoInputMethod
+}
 
 // Clipboard returns the text on the Tester's clipboard.
 func (t *Tester) Clipboard() string { return t.h.clip.text }
@@ -70,8 +88,9 @@ func (t *Tester) FailOpenURL(err error) { t.h.openErr = err }
 
 // SetLocale sets the language of the window's interface, as a BCP 47 tag
 // (Context.Locale), which text naming no language of its own is shaped
-// in, as a window does when the system's changes. The text system is the
-// process's: set it back to "" once done.
+// in, as a window does when the system's changes: a new language makes
+// the view anew, as a window's. The text system is the Tester's own: the
+// next Tester starts with none.
 func (t *Tester) SetLocale(tag string) {
 	t.h.lang = tag
 	t.e.setLanguage(tag)
@@ -97,7 +116,7 @@ func (t *Tester) Release(p Point) {
 }
 
 // Cursor returns the pointer's shape the window shows.
-func (t *Tester) Cursor() style.Cursor { return t.h.cursor }
+func (t *Tester) Cursor() style.CursorShape { return t.h.cursor }
 
 // Command performs a command of the Edit or Format menu ("copy", "bold"…)
 // as the menu bar does, and reports whether the element with the focus
@@ -132,11 +151,16 @@ func (t *Tester) SetDark(dark bool) {
 		if e.themes[0] != nil {
 			light, darkT = e.themes[0], e.themes[1]
 		}
+		th := light
 		if dark {
-			e.setTheme(darkT)
-		} else {
-			e.setTheme(light)
+			th = darkT
 		}
+		if e.themes[0] == nil {
+			// The default themes follow the desktop's settings
+			// (SetPreferences), as a window's do.
+			th = e.followed(th)
+		}
+		e.setTheme(th)
 	}
 	t.Frame()
 }

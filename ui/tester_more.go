@@ -35,7 +35,7 @@ func NewTesterWith(view func(), width, height float32, o TesterOptions) *Tester 
 	h := &testHost{native: true}
 	e := newEngine(h)
 	e.width, e.height = width, height
-	t := &Tester{e: e, h: h, now: time.Unix(1_000_000, 0), from: len(untrackedReads), writesFrom: len(ownedWrites)}
+	t := &Tester{e: e, h: h, now: time.Unix(1_000_000, 0), from: len(untrackedReads), writesFrom: len(ownedWrites), staticFrom: len(staticEffects), storeFrom: len(storeWrites)}
 	if !o.Now.IsZero() {
 		t.now = o.Now
 	}
@@ -47,7 +47,7 @@ func NewTesterWith(view func(), width, height float32, o TesterOptions) *Tester 
 		e.setTheme(darkTheme)
 	}
 	e.reduceMotion = o.ReduceMotion
-	e.mount(view)
+	mountTester(e, view)
 	t.Frame()
 	return t
 }
@@ -86,16 +86,36 @@ func (t *Tester) FailClipboard(err error) { t.h.clip.err = err }
 // as the window shows it: where the last frame showed it and painted
 // nothing over it that takes the pointer; nil for none.
 func (t *Tester) WebViewAt(p Point) NativeWebView {
+	if w := t.webViewAt(p); w != nil {
+		return w.v
+	}
+	return nil
+}
+
+// webViewAt returns the element showing the web view that takes the
+// pointer at p, in the window's DIPs, nil for none.
+func (t *Tester) webViewAt(p Point) *webElem {
 	w, ok := t.e.web.(*webViews)
 	if !ok {
 		return nil
 	}
 	for i, pl := range slices.Backward(w.placed) {
 		if i < len(w.shown) && pl.At(float64(p.X), float64(p.Y)) {
-			return w.shown[i].v
+			return w.shown[i]
 		}
 	}
 	return nil
+}
+
+// pageTakes reports whether a web view takes a press at the middle of
+// r, a box of id's, as the system gives it the pointer before the
+// window, and whether it is id's own, or one it holds or is in.
+func (t *Tester) pageTakes(id nodeID, r Rect) (taken, own bool) {
+	w := t.webViewAt(t.e.windowPoint(r.Center()))
+	if w == nil {
+		return false, false
+	}
+	return true, t.e.inside(id, w.id) || t.e.inside(w.id, id)
 }
 
 // openURLThen notes a URL OpenURLThen opened, and tells done what
@@ -111,3 +131,19 @@ func (h *testHost) openURLThen(url string, done func(error)) {
 // Timers returns how many timers are set (Context.After) and have neither
 // run nor been cancelled: what a component sets, it cancels as it goes.
 func (t *Tester) Timers() int { return len(t.e.timers) }
+
+// NextTimer returns how long, on the Tester's clock, until the first of
+// the timers set (Timers) is due, and false when none is set: what to
+// Advance by for it to run.
+func (t *Tester) NextTimer() (time.Duration, bool) {
+	if len(t.e.timers) == 0 {
+		return 0, false
+	}
+	first := t.e.timers[0].at
+	for _, x := range t.e.timers[1:] {
+		if x.at.Before(first) {
+			first = x.at
+		}
+	}
+	return max(first.Sub(t.now), 0), true
+}

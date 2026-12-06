@@ -44,18 +44,28 @@ type layer struct {
 	side   Side
 	placed *Signal[Placement]
 	gone   bool
+	// mirrored is the Enter's mirroring (Transition.Flip) done: across
+	// and down, as flipped says.
+	mirrored [2]bool
 	// waits says its anchor went before it was ever laid out: it asks
 	// for no frame, and lays out as the view does once its anchor shows.
 	waits bool
+
+	// modal is the element Modal made the layer modal by: while it or
+	// what it is in hides, the layer is not modal (syncModal).
+	modal    nodeID
+	modalGen uint32
 
 	// ret is the element that had the focus as the layer opened, which
 	// gets it back as the layer closes with the focus in it.
 	ret    nodeID
 	retGen uint32
 	// from is the element the layer was opened from, whose theme it
-	// takes (Themed) when it has no anchor.
+	// takes (Themed) when it has no anchor; byFrom says the layer goes
+	// with it, as a context menu does as its page goes.
 	from    nodeID
 	fromGen uint32
+	byFrom  bool
 	open    bool
 	// ghost says the layer is what a closed one left while its elements
 	// go to their Exit (transition.go): it takes no input, and goes once
@@ -100,6 +110,9 @@ const (
 	// layerUncounted leaves the work of the layer out of Stats: the
 	// inspector's, which counts the view's.
 	layerUncounted
+	// layerNoTab keeps the layer's elements out of Tab's way, as a
+	// preview card's, which the pointer alone reaches.
+	layerNoTab
 )
 
 // Placement places an overlay beside its anchor: on its Side (SideBottom
@@ -109,11 +122,16 @@ const (
 // the window, EdgeMargin DIPs from its edges: 4 when it is 0, none when
 // it is negative, as the insets CSS anchor positioning keeps a box in. A
 // panel that scrolls is no taller than the room it has there.
+//
+// MatchWidth makes the panel as wide as its anchor, as it follows it: the
+// list of a field's suggestions, a menu under a toolbar's full-width
+// button.
 type Placement struct {
 	Side       Side
-	Align      style.Align
+	Align      style.Alignment
 	Offset     float32
 	EdgeMargin float32
+	MatchWidth bool
 }
 
 // margin returns how far from the window's edges the placement keeps a
@@ -161,6 +179,9 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 	}
 	e.layers = slices.Insert(e.layers, at, l)
 	e.restack = true
+	if e.tips != nil {
+		e.tips.layerOpened(l)
+	}
 	e.wake()
 	l.owner = reactive.NewRoot()
 	root := Element{c: c, id: l.root, gen: e.n(l.root).gen}
@@ -354,6 +375,11 @@ func (e *engine) layoutLayer(l *layer) {
 	maxW := max(e.layerWidth(l)-2*margin, 0)
 	w, h := e.measure(l.root, maxW, inf)
 	w = min(w, maxW)
+	if l.place.MatchWidth && a.W > 0 {
+		// As wide as the anchor, and as high as it is at that width.
+		w = min(a.W, maxW)
+		_, h = e.measure(l.root, w, inf)
+	}
 	side := l.place.Side
 	if side == 0 {
 		side = SideBottom
@@ -404,6 +430,21 @@ func (e *engine) layoutLayer(l *layer) {
 			y = a.Y - gap - h
 		}
 		x = along(a.X, a.W, w, e.layerWidth(l), rtl)
+		if l.anchor == 0 && a.W == 0 {
+			// At a point, as a context menu: after it, or before it
+			// right to left, and on the other side where the window has
+			// no room, as the system's menus open.
+			room := e.layerWidth(l) - margin
+			after, before := room-a.X, a.X-margin
+			if fits := rtl && w <= before || !rtl && w <= after; !fits && (rtl && after > before || !rtl && before > after) {
+				rtl = !rtl
+			}
+			x = a.X
+			if rtl {
+				x = a.X - w
+			}
+			x = max(min(x, room-w), margin)
+		}
 	default:
 		right := e.layerWidth(l) - margin - (a.X + a.W + gap)
 		left := a.X - gap - margin
@@ -429,10 +470,27 @@ func (e *engine) layoutLayer(l *layer) {
 			e.host.post(func() { e.handle(func() { placed.Set(pl) }) })
 		}
 	}
+	if !n.laid && e.motion != nil {
+		e.motion.placed(e, l)
+	}
 	if n.x != x || n.y != y {
 		e.place(l.root, x, y)
 	}
 	e.arrange(l.root, w, h)
+}
+
+// flipped reports whether the layout put l's panel on the other side of
+// its anchor from the one asked for: left and right (across), or above
+// and below (down).
+func (l *layer) flipped() (across, down bool) {
+	asked := l.place.Side
+	if asked == 0 {
+		asked = SideBottom
+	}
+	if l.side == 0 || l.side == asked {
+		return false, false
+	}
+	return asked >= SideRight, asked <= SideTop
 }
 
 // layerWidth returns the width l is laid out in: the window's, less the
@@ -457,10 +515,7 @@ func (e *engine) layerHeight(l *layer) float32 {
 // anchorRect returns the box l is placed by. When its anchor went, l is
 // dismissed, and keeps its place until it closes.
 func (e *engine) anchorRect(l *layer) (Rect, bool) {
-	if l.anchor == 0 {
-		return l.at, true
-	}
-	if !e.alive(l.anchor, l.anchorGen) || !e.shown(l.anchor) {
+	gone := func() {
 		if !l.gone {
 			l.gone = true
 			if l.dismiss != nil {
@@ -468,11 +523,40 @@ func (e *engine) anchorRect(l *layer) (Rect, bool) {
 				e.host.post(func() { e.handle(dismiss) })
 			}
 		}
+	}
+	if l.anchor == 0 {
+		if l.byFrom && (!e.alive(l.from, l.fromGen) || !e.shown(l.from) || e.goingAway(l.from)) {
+			gone()
+		}
+		return l.at, true
+	}
+	if !e.alive(l.anchor, l.anchorGen) || !e.anchorShown(l.anchor) {
+		gone()
 		// Where the anchor was when last seen.
 		return l.at, e.n(l.root).laid
 	}
 	l.at = e.shownBox(l.anchor)
 	return l.at, true
+}
+
+// anchorShown reports whether an anchor shows: a run of a RichText, as a
+// Link, is a hidden node whose words its paragraph shows.
+func (e *engine) anchorShown(id nodeID) bool {
+	if n := e.n(id); n.kind == kindRun {
+		return e.runShown(id) && e.shown(n.parent)
+	}
+	return e.shown(id)
+}
+
+// goingAway reports whether id is in an element going away while it
+// shows, as a page a Router replaces (inertRoots).
+func (e *engine) goingAway(id nodeID) bool {
+	for ; id != 0 && len(e.inertRoots) > 0; id = e.n(id).parent {
+		if slices.Contains(e.inertRoots, id) {
+			return true
+		}
+	}
+	return false
 }
 
 // inPanel reports whether p is in l's panel.
@@ -488,6 +572,11 @@ func (e *engine) hitLayers(p Point) (nodeID, bool) {
 		l := e.layers[i]
 		if l.flags&layerNoInput != 0 {
 			continue
+		}
+		if lift, ok := e.matches.(lifter); ok {
+			if h := lift.hitLifted(e, l.root, p); h != 0 {
+				return h, true
+			}
 		}
 		if h := e.hitIn(l.root, p, 0, 0); h != 0 {
 			return h, true
@@ -574,7 +663,7 @@ func (e *engine) focusOrder() []nodeID {
 	}
 	var anchored map[nodeID][]nodeID
 	for _, l := range e.layers[start:] {
-		if l.anchor != 0 && l.flags&layerNoInput == 0 {
+		if l.anchor != 0 && l.flags&(layerNoInput|layerNoTab) == 0 {
 			if anchored == nil {
 				anchored = map[nodeID][]nodeID{}
 			}
@@ -606,19 +695,27 @@ func (e *engine) focusOrder() []nodeID {
 	}
 	walk(from)
 	for _, l := range e.layers[start:] {
-		if l.anchor == 0 && l.flags&layerNoInput == 0 {
+		if l.anchor == 0 && l.flags&(layerNoInput|layerNoTab) == 0 {
 			walk(l.root)
 		}
 	}
 	return order
 }
 
-// shortcutHeld reports whether a modal layer holds the shortcut made in
-// the element at, as it is below the layer.
+// shortcutHeld reports whether the shortcut made in the element at waits:
+// a modal layer holds it, as it is below the layer, or a Router, as it is
+// in a page the Router keeps out of sight or one going away (pageHolds).
 func (e *engine) shortcutHeld(at nodeID) bool {
-	m := e.topModal()
-	return m >= 0 && e.layerIndex(at) < m
+	if m := e.topModal(); m >= 0 && e.layerIndex(at) < m {
+		return true
+	}
+	return pageHolds != nil && pageHolds(e, at)
 }
+
+// pageHolds reports whether at is in a page a Router keeps out of sight,
+// or one going away, whose shortcuts wait. It is set as a router first
+// shows, so that apps without one do without it.
+var pageHolds func(e *engine, at nodeID) bool
 
 // timer is a function the engine runs at a time.
 type timer struct {

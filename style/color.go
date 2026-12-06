@@ -104,9 +104,16 @@ func (c Color) Alpha(a float32) Color {
 	return c
 }
 
-// Mix returns the color t of the way from c to o, in sRGB.
+// Mix returns the color t of the way from c to o, in sRGB. A color of
+// LightDark mixes on each side, light with light and dark with dark, into
+// another pair of LightDark (which takes one of the pairs it tells apart:
+// mix such colors once, not in each frame). A color of Palette mixes as
+// black: resolve it first (ui.Theme.Resolve).
 func (c Color) Mix(o Color, t float32) Color {
 	t = max(0, min(t, 1))
+	if cl, cd, ol, od, ok := sidesOf(c, o); ok {
+		return LightDark(cl.Mix(ol, t), cd.Mix(od, t))
+	}
 	m := func(a, b uint8) uint8 { return uint8(float32(a)*(1-t) + float32(b)*t + 0.5) }
 	if c.wide.ok() || o.wide.ok() {
 		// The wide colors mix, so that the mix draws the same on every
@@ -119,6 +126,31 @@ func (c Color) Mix(o Color, t float32) Color {
 	return Color{R: m(c.R, o.R), G: m(c.G, o.G), B: m(c.B, o.B), A: m(c.A, o.A), set: true}
 }
 
+// Over returns c painted over base, as CSS and the renderers paint one
+// color over another (source-over): over an opaque base, the color a
+// translucent hover shows as over the surface it tints, opaque itself.
+// The result is as opaque as the two together. A color of LightDark
+// composites on each side, light over light and dark over dark, into
+// another pair of LightDark, as Mix does; a color of Palette composites
+// as black: resolve it first (ui.Theme.Resolve).
+//
+//	hover := s.RGBA(0, 0, 0, 0.06).Over(card) // card's color, a little darker
+func (c Color) Over(base Color) Color {
+	if cl, cd, bl, bd, ok := sidesOf(c, base); ok {
+		return LightDark(cl.Over(bl), cd.Over(bd))
+	}
+	ca, ba := float32(c.A)/255, float32(base.A)/255
+	a := ca + ba*(1-ca)
+	if a <= 0 {
+		return Transparent
+	}
+	// What shows of base through c weighs this much of the straight
+	// colors.
+	o := c.Mix(base, ba*(1-ca)/a)
+	o.A = alphaByte(a)
+	return o
+}
+
 // Token returns which color of Palette c is: its field's index in
 // Colors plus one, 0 when c is not one. The theme shows that field's
 // color, its alpha multiplied by c.A/255.
@@ -127,6 +159,25 @@ func (c Color) Token() int {
 		return 0
 	}
 	return int(c.token)
+}
+
+// sides returns the light and dark colors c shows as, its alpha
+// multiplying theirs, and whether it is a pair of LightDark: else c, c.
+func (c Color) sides() (light, dark Color, ok bool) {
+	l, d, ok := c.Pair()
+	if !ok {
+		return c, c, false
+	}
+	a := float32(c.A) / 255
+	return l.Alpha(a), d.Alpha(a), true
+}
+
+// sidesOf returns the sides of c and of o, and whether either is a pair
+// of LightDark, which a mix of them is then.
+func sidesOf(c, o Color) (cl, cd, ol, od Color, ok bool) {
+	cl, cd, okc := c.sides()
+	ol, od, oko := o.sides()
+	return cl, cd, ol, od, okc || oko
 }
 
 // Pair returns the light and dark colors of a color LightDark made, and
@@ -184,8 +235,8 @@ type Colors struct {
 	InverseText Color
 }
 
-// Palette names the colors of the window's theme: a style that sets
-// Background: s.Palette.Surface shows the theme's Surface, light or dark,
+// Palette names the colors of the window's theme: an element given
+// s.Background(s.Palette.Surface) shows the theme's Surface, light or dark,
 // and follows it as it changes.
 var Palette = Colors{
 	Background: tok(1), Surface: tok(2), SurfaceHover: tok(3), SurfacePressed: tok(4),

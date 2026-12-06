@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/egoist/mygo/internal/reactive"
 )
@@ -100,80 +102,142 @@ func Show[V BoolValue](cond V, then func(), otherwise ...func()) {
 // plain if and for over signals than with Show and For. A run that reads
 // an Async not ready, or panics, makes nothing: what the last run made
 // stays until a run goes through.
+//
+// Every signal fn reads makes it run again, those read only to make the
+// elements inside too (a window's size for an Enter pose): each change
+// makes them all anew, and what showed plays its Exit. Read such values
+// in bindings (Style with a func, Text with a signal), or follow only
+// what decides what to show with DynamicOn.
 func Dynamic(fn func()) {
+	d := newDynamic(true)
+	reactive.NewEffect(func() { d.run(fn) })
+}
+
+// DynamicOn makes elements with fn given what key returns, and makes them
+// anew only when that changes: key is tracked, fn is not, as a view's
+// body. It is Dynamic for when what fn reads to make the elements, a
+// window's size for an Enter pose or a value shown once, must not remake
+// them; such reads made in fn are reported as untracked in development,
+// as in any body: Peek them, or bind them.
+//
+//	ui.DynamicOn(page.Get, func(p Page) {
+//		switch p {
+//		case Home:
+//			homeView()
+//		case Settings:
+//			settingsView()
+//		}
+//	})
+//
+// A key Go can't compare, as a slice in an any, or one not equal to
+// itself, as a NaN, is the same key as another printing the same.
+func DynamicOn[K comparable](key func() K, fn func(K)) {
+	d := newDynamic(false)
+	m := reactive.NewMemoFunc(key, sameDynamicKey[K]())
+	reactive.NewEffect(func() {
+		k := m.Get()
+		d.run(func() { fn(k) })
+	})
+}
+
+// dynamic is what Dynamic and DynamicOn make into: their group, and the
+// owner of what shows.
+type dynamic struct {
+	c       *Context
+	id      nodeID
+	shown   *reactive.Owner
+	tracked bool
+}
+
+// newDynamic makes a Dynamic's group where the view is, tracking what its
+// function reads or, for DynamicOn, not.
+func newDynamic(tracked bool) *dynamic {
 	c := here()
-	id := c.group()
-	e := c.e
-	var shown *reactive.Owner
+	d := &dynamic{c: c, id: c.group(), tracked: tracked}
 	reactive.OnCleanup(func() {
-		if shown != nil {
-			shown.Dispose()
+		if d.shown != nil {
+			d.shown.Dispose()
 		}
 	})
-	reactive.NewEffect(func() {
-		// Made in an owner of its own, kept only once fn ran through: the
-		// first run in place, the next aside, in a group of their own,
-		// while what showed stays until then.
-		o := reactive.NewRoot()
-		g := id
-		if shown != nil {
-			g = e.alloc(kindGroup)
-			e.stats.Made-- // scaffolding, not an element
-			e.insert(id, g, 0)
-		}
-		done := false
-		defer func() {
-			if !done {
-				untracked(func() {
-					o.Dispose()
-					if g != id {
-						e.remove(g)
-					} else {
-						for k := e.n(id).first; k != 0; {
-							next := e.n(k).next
-							e.remove(k)
-							k = next
-						}
+	return d
+}
+
+// enter runs fn in o: tracked by the effect running, for Dynamic, or as a
+// view's body, for DynamicOn.
+func (d *dynamic) enter(o *reactive.Owner, fn func()) {
+	if d.tracked {
+		o.Within(fn)
+	} else {
+		o.Run(fn)
+	}
+}
+
+// run makes the elements with fn, in place of those shown.
+func (d *dynamic) run(fn func()) {
+	c, id := d.c, d.id
+	e := c.e
+	// Made in an owner of its own, kept only once fn ran through: the
+	// first run in place, the next aside, in a group of their own,
+	// while what showed stays until then.
+	o := reactive.NewRoot()
+	g := id
+	if d.shown != nil {
+		g = e.alloc(kindGroup)
+		e.stats.Made-- // scaffolding, not an element
+		e.insert(id, g, 0)
+	}
+	done := false
+	defer func() {
+		if !done {
+			untracked(func() {
+				o.Dispose()
+				if g != id {
+					e.remove(g)
+				} else {
+					for k := e.n(id).first; k != 0; {
+						next := e.n(k).next
+						e.remove(k)
+						k = next
 					}
-				})
-			}
-		}()
-		if g == id {
-			o.Within(func() { c.in(id, 0, fn) })
-		} else {
-			r, b := e.replacing, e.building
-			e.replacing, e.building = id, g
-			func() {
-				defer func() { e.replacing, e.building = r, b }()
-				o.Within(func() { c.in(g, 0, fn) })
-			}()
-		}
-		done = true
-		untracked(func() {
-			if shown != nil {
-				shown.Dispose()
-			}
-			shown = o
-			if g == id {
-				return
-			}
-			// What showed goes, after its Exit if it has one, and what
-			// fn made takes its place.
-			for k := e.n(id).first; k != 0; {
-				next := e.n(k).next
-				if k != g && e.n(k).flags&flagExiting == 0 {
-					e.depart(k)
 				}
-				k = next
+			})
+		}
+	}()
+	if g == id {
+		d.enter(o, func() { c.in(id, 0, fn) })
+	} else {
+		r, b := e.replacing, e.building
+		e.replacing, e.building = id, g
+		func() {
+			defer func() { e.replacing, e.building = r, b }()
+			d.enter(o, func() { c.in(g, 0, fn) })
+		}()
+	}
+	done = true
+	untracked(func() {
+		if d.shown != nil {
+			d.shown.Dispose()
+		}
+		d.shown = o
+		if g == id {
+			return
+		}
+		// What showed goes, after its Exit if it has one, and what
+		// fn made takes its place.
+		for k := e.n(id).first; k != 0; {
+			next := e.n(k).next
+			if k != g && e.n(k).flags&flagExiting == 0 {
+				e.depart(k)
 			}
-			for k := e.n(g).first; k != 0; {
-				next := e.n(k).next
-				e.unlink(k)
-				e.insert(id, k, 0)
-				k = next
-			}
-			e.remove(g)
-		})
+			k = next
+		}
+		for k := e.n(g).first; k != 0; {
+			next := e.n(k).next
+			e.unlink(k)
+			e.insert(id, k, 0)
+			k = next
+		}
+		e.remove(g)
 	})
 }
 
@@ -192,20 +256,86 @@ type forRow[T any] struct {
 }
 
 // sameItem returns how For and lists tell an item unchanged: with ==
-// where T compares, else never. Where T holds an interface, its value may
-// not compare (a slice in an any): that item counts as changed.
+// where T compares, and as reflect.DeepEqual where it doesn't (a struct
+// holding a slice) or where an interface in it holds a value that doesn't
+// (a slice in an any). Otherwise each such item would count as changed,
+// and each update make every row anew.
 func sameItem[T any]() func(a, b T) bool {
 	if !reflect.TypeFor[T]().Comparable() {
-		return func(a, b T) bool { return false }
+		return func(a, b T) bool { return reflect.DeepEqual(a, b) }
 	}
 	return func(a, b T) (eq bool) {
 		defer func() {
 			if recover() != nil {
-				eq = false
+				eq = reflect.DeepEqual(a, b)
 			}
 		}()
 		return any(a) == any(b)
 	}
+}
+
+// printedKey is a key Go can't hash, as a slice in an any, by its type
+// and value printed.
+type printedKey string
+
+// hashableKey returns key, giving a key Go can't hash, as a slice in an
+// any, as a printedKey of its value, which keys the rows of For and the
+// collections as maps take their keys; a map would panic on it. Only a
+// key of an interface type can hold one, so other keys pass as they are.
+func hashableKey[T any, K comparable](key func(T) K) func(T) K {
+	if reflect.TypeFor[K]().Kind() != reflect.Interface {
+		return key
+	}
+	return func(item T) K {
+		k := key(item)
+		if hashable(k) {
+			return k
+		}
+		p, ok := any(printedKey(fmt.Sprintf("%T:%v", k, k))).(K)
+		if !ok {
+			panic(fmt.Sprintf("ui: a key of %T, which Go can't compare, in a %v", k, reflect.TypeFor[K]()))
+		}
+		return p
+	}
+}
+
+// sameDynamicKey returns how DynamicOn tells a key unchanged: with ==, but by
+// their values printed for keys == can't compare, as a slice in an any,
+// or that are not equal to themselves, as a NaN, as pre-1.0 keyed
+// elements.
+func sameDynamicKey[K comparable]() func(a, b K) bool {
+	printed := func(a, b K) bool { return fmt.Sprintf("%T:%v", a, a) == fmt.Sprintf("%T:%v", b, b) }
+	if reflect.TypeFor[K]().Kind() == reflect.Interface {
+		return func(a, b K) bool {
+			if !hashable(a) || !hashable(b) {
+				return printed(a, b)
+			}
+			return a == b || a != a && b != b && printed(a, b)
+		}
+	}
+	return func(a, b K) bool { return a == b || a != a && b != b && printed(a, b) }
+}
+
+// hashable reports whether k can key a map, which a slice, a map or a
+// func can't, nor a struct or an array holding one in an interface.
+func hashable(k any) (ok bool) {
+	t := reflect.TypeOf(k)
+	if t == nil {
+		return true
+	}
+	if !t.Comparable() {
+		return false
+	}
+	if kind := t.Kind(); kind != reflect.Struct && kind != reflect.Array {
+		return true
+	}
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	_ = k == k
+	return true
 }
 
 // makeRow makes r's elements with fn, in its owner. When fn panics (an
@@ -228,10 +358,14 @@ func makeRow[T any](e *engine, r *forRow[T], fn func()) {
 // For makes a row of elements for each item, with row, keyed by key: when
 // the items change, the rows of the keys that stay are kept, moved where
 // their items went, those of keys that went go, and rows are made for the
-// new ones. A row whose item changed under the same key is made anew; keep
-// what changes of an item in signals of its own to change only what shows
-// it.
+// new ones. A row whose item changed under the same key is made anew, as
+// == tells, or reflect.DeepEqual for items == can't compare. ForStore keeps
+// the row instead, giving it the item's store, which follows the item:
+// only the bindings reading what changed run. Rows of keys not equal to themselves, as a NaN, are kept by their
+// order among such keys. A key Go can't compare, as a slice in an any,
+// keys its row by its value, as it prints.
 func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(item T)) {
+	key = hashableKey(key)
 	c := here()
 	id := c.group()
 	e := c.e
@@ -239,6 +373,10 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 	// leaving are the rows whose keys went, on their way out: one comes
 	// back, from where it is, if its key does.
 	var leaving map[K]*forRow[T]
+	// odd are the rows of keys not equal to themselves, as a NaN, which
+	// no map finds: they are kept by their order among themselves, and
+	// oddLeaving are those of them on their way out.
+	var odd, oddLeaving []*forRow[T]
 	same := sameItem[T]()
 	reactive.OnCleanup(func() {
 		for _, r := range rows {
@@ -247,14 +385,53 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 		for _, r := range leaving {
 			r.owner.Dispose()
 		}
+		for _, r := range odd {
+			r.owner.Dispose()
+		}
+		for _, r := range oddLeaving {
+			r.owner.Dispose()
+		}
 	})
+	newRow := func(k K, item T) *forRow[T] {
+		r := &forRow[T]{owner: reactive.NewRoot(), item: item}
+		r.group = e.alloc(kindGroup)
+		r.gen = e.n(r.group).gen
+		e.insert(id, r.group, 0)
+		e.x(r.group).key = k
+		makeRow(e, r, func() { c.in(r.group, 0, func() { row(item) }) })
+		return r
+	}
+	// depart makes r go, after its Exit if it has one, reporting whether
+	// it is on its way out.
+	depart := func(r *forRow[T]) bool {
+		e.x(r.group).owner = r.owner
+		return e.depart(r.group)
+	}
 	seen := map[K]bool{}
 	update := func(list []T) {
 		clear(seen)
 		// Made or kept, in order.
 		order := make([]*forRow[T], 0, len(list))
+		var kept []*forRow[T]
 		for _, item := range list {
 			k := key(item)
+			if k != k {
+				var r *forRow[T]
+				if len(kept) < len(odd) {
+					r = odd[len(kept)]
+					if !same(r.item, item) {
+						r.owner.Dispose()
+						e.remove(r.group)
+						r = nil
+					}
+				}
+				if r == nil {
+					r = newRow(k, item)
+				}
+				kept = append(kept, r)
+				order = append(order, r)
+				continue
+			}
 			if seen[k] {
 				continue // the first of a key wins
 			}
@@ -279,12 +456,7 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 				r = nil
 			}
 			if r == nil {
-				r = &forRow[T]{owner: reactive.NewRoot(), item: item}
-				r.group = e.alloc(kindGroup)
-				r.gen = e.n(r.group).gen
-				e.insert(id, r.group, 0)
-				e.x(r.group).key = k
-				makeRow(e, r, func() { c.in(r.group, 0, func() { row(item) }) })
+				r = newRow(k, item)
 				rows[k] = r
 			}
 			order = append(order, r)
@@ -294,12 +466,21 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 				delete(leaving, k)
 			}
 		}
+		oddLeaving = slices.DeleteFunc(oddLeaving, func(r *forRow[T]) bool {
+			g := e.n(r.group)
+			return g.gen != r.gen || g.flags&flagRemoved != 0
+		})
+		for i := len(kept); i < len(odd); i++ {
+			if depart(odd[i]) {
+				oddLeaving = append(oddLeaving, odd[i])
+			}
+		}
+		odd = kept
 		for k, r := range rows {
 			if !seen[k] {
 				// It goes, after its Exit if it has one: what it made
 				// goes with it, unless its key comes back first.
-				e.x(r.group).owner = r.owner
-				if e.depart(r.group) {
+				if depart(r) {
 					if leaving == nil {
 						leaving = map[K]*forRow[T]{}
 					}

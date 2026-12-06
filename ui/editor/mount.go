@@ -56,6 +56,7 @@ func (ed *editor) mount(c *ui.Context, st *State, buf *Buffer, opts func() optio
 		mountHook(st)
 	}
 	ed.c, ed.st, ed.opts = c, st, opts
+	ed.view.sys = c.TextSystem()
 	ed.texts = l10n.In(c.Locale())
 	ed.uiTheme = c.Theme()
 	ed.init(buf, opts(), c.Theme())
@@ -73,7 +74,7 @@ func (ed *editor) mount(c *ui.Context, st *State, buf *Buffer, opts func() optio
 	default:
 		label = ed.texts.CodeEditor()
 	}
-	root := ui.Box().Style(ui.Style{Overflow: style.Clip, Cursor: style.CursorText}).Role(ui.RoleTextField).Label(label)
+	root := ui.Box().Style(style.Overflow(style.Clip), style.Cursor(style.CursorText)).Role(ui.RoleTextField).Label(label)
 	// A read-only editor is a client too, which input methods leave
 	// (ReadOnly), for the pointer's cursor (PointerCursor).
 	root.TextInputClient(ed)
@@ -501,11 +502,7 @@ func (ed *editor) followOptions() {
 		ed.view.setTheme(ed.theme)
 		ed.lookGen++
 	}
-	ed.barStyle = ed.o.scrollbar
-	if ed.barStyle.TrackWidth == 0 {
-		ed.barStyle.TrackWidth = scrollbarWidth
-	}
-	ed.barStyle = ed.barStyle.Resolve(ed.uiTheme)
+	ed.barStyle = barStyle(ed.o.scrollbar, ed.uiTheme)
 	if ed.o.hideScrollbars {
 		// Bars taken away while a thumb is dragged let it go.
 		ed.scrollbar = scrollbarDrag{}
@@ -871,7 +868,7 @@ func (ed *editor) onPointer(ev ui.PointerEvent) {
 
 // PointerCursor hears the pointer move over the editor unpressed, and
 // tells the cursor to show there (ui.TextInputClient).
-func (ed *editor) PointerCursor(x, y float32) style.Cursor {
+func (ed *editor) PointerCursor(x, y float32) style.CursorShape {
 	if ed.c == nil {
 		// Unmounted, as a diff's side its layout no longer shows.
 		return 0

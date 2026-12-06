@@ -13,8 +13,8 @@ import (
 func TestWheelNotchGlides(t *testing.T) {
 	var sv Element
 	tt := NewTester(func() {
-		sv = ScrollView().Style(Style{Width: 200, Height: 100}).Children(func() {
-			Box().Style(Style{Height: 2000, Width: style.Fill})
+		sv = ScrollView().Style(style.Width(200), style.Height(100)).Children(func() {
+			Box().Style(style.Height(2000), style.Width(style.Fill))
 		})
 	}, 200, 100)
 	tt.Frame()
@@ -41,5 +41,23 @@ func TestWheelNotchGlides(t *testing.T) {
 	}
 	if tt.FrameRequested() {
 		t.Error("the glide asks for frames once it ended")
+	}
+}
+
+// A glide lands where its notches go exactly, however many frames it
+// takes: its steps do not add up their rounding.
+func TestWheelLandsExactly(t *testing.T) {
+	s := NewScrollState()
+	tt := wheelView(s)
+	p := Point{100, 100}
+	tt.MoveTo(p)
+	for _, to := range []float32{100, 200, 300} {
+		wheelNotch(tt, p, 100)
+		for range 30 {
+			tt.Frame()
+		}
+		if s.Y() != to {
+			t.Fatalf("a notch glided to %v, want %v", s.Y(), to)
+		}
 	}
 }

@@ -3,7 +3,7 @@
 Overlays render in layers above the window's content:
 [`ui.Dialog`](dialog.md) over a dimmed backdrop,
 [`ui.AlertDialog`](alert-dialog.md), [`ui.Popover`](popover.md) anchored
-beside an element, [`ui.Select`](select.md) and
+beside an element, [`ui.PreviewCard`](preview-card.md), [`ui.Select`](select.md) and
 [`ui.Combobox`](combobox.md) popups, menus drawn in the window
 (`PopoverMenu`, `PopoverMenuButton`, or `c.SetMenuPresentation(ui.PopoverMenus)`),
 [`Element.Tooltip`](tooltip.md), and [`Context.Toast`](toast.md).
@@ -26,7 +26,7 @@ ui.Popover(more, menuOpen, func(panel ui.Element) {
 })
 
 ui.Dialog(renaming, func(panel ui.Element) {
-	ui.Text("Rename").Style(ui.Style{FontWeight: s.Bold})
+	ui.Text("Rename").Style(s.FontWeight(s.Bold))
 	ui.TextInput(name).OnSubmit(func() { renaming.Set(false) })
 })
 ```
@@ -54,13 +54,18 @@ following the anchor as the window lays out or scrolls.
 `EdgeMargin` is how far from the window's edges it stays: 4 DIPs when
 it is 0, none when it is negative, as the insets of CSS anchor
 positioning; a panel that scrolls is no taller than the room it has
-there.
+there. `MatchWidth` makes the panel as wide as its anchor, following it
+as it resizes: a field's list of suggestions, a menu under a full-width
+button.
 
 `panel.AttachedPlacement()` tells where a panel attached to an element
 went as the window laid it out: its `Placement`, with the `Side` it
 flipped to, as Floating UI's placement, for an arrow pointing at the
 anchor or motion coming from it. A binding reading it follows it, after
-the frame that laid the panel out; `Draw` reads that frame's. A panel
+the frame that laid the panel out; `Draw` reads that frame's. A
+`Transition` with `Flip` mirrors the panel's `Enter` and `Exit` poses
+to the side it went to from the frame it appears, so that a menu
+coming down from `Y: -8` below its button comes up from `8` above it. A panel
 that scales or turns (its style's `Pose`) does so around the middle of
 its edge facing the anchor, unless its style sets `OriginX` or
 `OriginY`, so that it grows out of the element it is attached to.
@@ -85,26 +90,21 @@ its edge facing the anchor, unless its style sets `OriginX` or
 
 ## Animating overlays
 
-The theme's overlays come and go with motion: a popover, a dialog, a
-select's and a combobox's options, a menu drawn in the window and a
-tooltip fade in as they grow from 96%, from their anchor where they have
-one, and fade out as they shrink, in 150 ms; a dialog's backdrop fades
-with its panel. While the system asks for less motion
-(`Preferences.ReduceMotion`), they only fade.
-
-Give the `panel` passed to `ui.Dialog` or `ui.Popover` a `Transition`,
-`Enter` and `Exit` style of your own (`m.Style` for a drawn menu,
-`c.SetTooltipStyle` for tooltips); empty `Enter` and `Exit` styles turn
-the motion off. When closed, the layer stays painted as a
-non-interactive ghost until its exit animation finishes. On `ui.Dialog`,
-the backdrop fades in and out alongside the panel:
+The theme's overlays (a popover, a dialog, a select's and a combobox's
+options, a menu drawn in the window and a tooltip) show and go at once.
+To animate one, give the `panel` passed to `ui.Dialog` or `ui.Popover` a
+`Transition`, `Enter` and `Exit` style (`m.Style` for a drawn menu,
+`c.SetTooltipStyle` for tooltips). While the system asks for less motion
+(`Preferences.ReduceMotion`), they only fade. When closed, the layer stays
+painted as a non-interactive ghost until its exit animation finishes. On
+`ui.Dialog`, the backdrop fades in and out alongside the panel:
 
 ```go
-var modalAnim = ui.Style{
-	Transition: &ui.Transition{Animation: ui.Snappy},
-	Enter:      &ui.Style{Opacity: s.Frac(0), Pose: s.Pose{Scale: 0.96, Y: 8}},
-	Exit:       &ui.Style{Opacity: s.Frac(0), Pose: s.Pose{Scale: 0.96}},
-}
+var modalAnim = s.Of(
+	ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+	s.Enter(s.Opacity(0), s.Y(8), s.Scale(0.96)),
+	s.Exit(s.Opacity(0), s.Scale(0.96)),
+)
 
 ui.Dialog(open, func(panel ui.Element) {
 	panel.Style(modalAnim)
@@ -116,21 +116,21 @@ ui.Dialog(open, func(panel ui.Element) {
 
 `ui.Overlay(fn)` renders elements above the window's content for as long
 as its owner stays mounted (typically inside a `ui.Show`). Position its
-children with `Position: s.Absolute` in window DIPs; the pointer passes
+children with `s.Position(s.Absolute)` in window DIPs; the pointer passes
 through anywhere its children do not cover:
 
 ```go
 ui.Show(offline, func() {
 	ui.Overlay(func() {
-		ui.Text("Offline").Style(ui.Style{
-			Position:   s.Absolute,
-			Top:        12,
-			Right:      12,
-			Padding:    s.Pad(4, 10),
-			Radius:     999,
-			Background: s.Palette.Danger,
-			TextColor:  s.Palette.AccentText,
-		})
+		ui.Text("Offline").Style(
+			s.Position(s.Absolute),
+			s.Top(12),
+			s.Right(12),
+			s.Padding(4, 10),
+			s.Radius(999),
+			s.Background(s.Palette.Danger),
+			s.TextColor(s.Palette.AccentText),
+		)
 	})
 })
 ```
@@ -176,7 +176,7 @@ tooltips are made of it.
 ```go
 ui.Show(app.unread, func() {
 	ui.AttachTo(inbox, ui.Placement{Side: ui.SideRight, Offset: 6}, func(panel ui.Element) {
-		ui.Text("New mail").Style(ui.Style{Padding: s.Pad(4, 8), Radius: 6, Background: s.Palette.Accent})
+		ui.Text("New mail").Style(s.Padding(4, 8), s.Radius(6), s.Background(s.Palette.Accent))
 	})
 })
 ```
@@ -197,7 +197,9 @@ look, with their behavior and what assistive technology reads:
 - `ui.PopoverBase(anchor, open, fn, place...)`: a popover's panel, which
   `fn` styles and fills.
 - `ui.DialogBase(open, fn)`: a modal backdrop and panel, both for `fn` to
-  style.
+  style, the backdrop centering the panel unless its style places it,
+  and fading with a panel that has `Enter` or `Exit` (see
+  [dialog](dialog.md#style)).
 - `ui.SelectBase(selected)` and `ui.MenuBase(open)`: a trigger and its
   popup of options or items, with submenus (see
   [select](select.md#headless) and
@@ -206,13 +208,16 @@ look, with their behavior and what assistive technology reads:
 - `ui.ComboboxBase(text)`: a text input and its popup of options, the
   input keeping the focus (see [combobox](combobox.md#headless)).
 - `ui.TooltipBase(anchor, text, fn)`: a tooltip whose tip `fn` makes.
+- `ui.PreviewCardBase(trigger, fn, options...)`: a preview card's panel,
+  which `fn` styles and fills (see
+  [preview card](preview-card.md#without-a-look)).
 - `ui.ToastViewportBase(viewport, toast)`: the toasts of `c.AddToast` in
   a viewport and toasts of your own (see [toast](toast.md#custom-toasts)).
 
 ```go
 ui.DialogBase(open, func(backdrop, panel ui.Element) {
-	backdrop.Style(ui.Style{Justify: s.End, Background: s.RGBA(0, 0, 0, 0.3)})
-	panel.Style(ui.Style{Padding: s.Pad(16), Background: s.Palette.Background, Radius: 16})
+	backdrop.Style(s.Justify(s.End), s.Background(s.RGBA(0, 0, 0, 0.3)))
+	panel.Style(s.Padding(16), s.Background(s.Palette.Background), s.Radius(16))
 	ui.Text("Share")
 })
 ```

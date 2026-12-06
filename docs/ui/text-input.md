@@ -14,12 +14,12 @@ ui.TextInput(name).
 	Placeholder("Name").
 	OnSubmit(func() { greet(name.Peek()) }).
 	Label("Name").
-	Style(ui.Style{Width: 320})
+	Style(s.Width(320))
 
 ui.TextArea(notes).
 	Placeholder("Notes, on as many lines as you like").
 	Label("Notes").
-	Style(ui.Style{Width: 320, MinHeight: 80, MaxHeight: 160})
+	Style(s.Width(320), s.MinHeight(80), s.MaxHeight(160))
 ```
 
 ## Options
@@ -27,6 +27,11 @@ ui.TextArea(notes).
 Both `*ui.TextInputElement` and `*ui.TextAreaElement` embed `ui.Element`
 and take:
 
+- `Lines(min, max)`, on a `TextArea`, makes it as high as its text from
+  `min` lines up to `max`, past which it scrolls, as a message field grows
+  with what is typed: `ui.TextArea(draft).Lines(1, 8)`. Its `MinHeight`
+  (the theme's 80 DIPs) still holds it: `s.MinHeight(0)` lets it be one
+  line high.
 - `Placeholder(s)` shows muted text while the field is empty, and names
   the field for assistive technology if no `Label` is set.
 - `OnSubmit(fn)` runs `fn` on Enter in a `TextInput`, and on Cmd+Enter
@@ -52,14 +57,81 @@ ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
 A `TextInput` stays on one line and scrolls horizontally to keep the caret
 in view.
 
-A `TextArea` wraps lines at its width and grows with its text from its
-`MinHeight` (80 DIPs by default). Give it a `Height` or `MaxHeight` in
-`Style` and it scrolls vertically with a scroll bar, keeping the caret in
-view. Each keystroke shapes only the paragraph it changes, and a text
+A `TextArea` wraps lines at its width and is a line high for each
+paragraph of its text, three lines at least, and its `MinHeight` (80
+DIPs by default): the text it wraps past that scrolls vertically with a
+scroll bar, keeping the caret in view, as does all of it past an
+`s.Height` or `s.MaxHeight`. Each keystroke shapes only the paragraph it changes, and a text
 area given a height lays out only the paragraphs in view and the
 caret's: the heights of the others are estimated until they show, so a
 text of many thousands of paragraphs opens, scrolls and takes keys as
 fast as a short one.
+
+## Styled runs
+
+`TextRanges(v)` styles runs of a field's text, as a message field shows
+the mentions in what is typed: each `ui.TextRange` gives runes `Start`
+up to `End` a `Color`, a `Weight`, and a box: a `Background` with
+`Radius`, a border (`BorderWidth`, `BorderColor`) and `PaddingX`, room
+before its first rune and after its last that carets, selections and
+clicks go by. It takes a list, or a function, signal or memo giving one,
+which it follows as the text changes:
+
+```go
+draft := ui.NewSignal("")
+ui.TextInput(draft).TextRanges(func() []ui.TextRange {
+	var out []ui.TextRange
+	for _, m := range mentions(draft.Get()) {
+		out = append(out, ui.TextRange{Start: m.Start, End: m.End,
+			Color: s.Palette.Accent, Background: s.Palette.Selection, Radius: 4, PaddingX: 2})
+	}
+	return out
+})
+```
+
+Ranges count runes and may overlap and nest, as the attributes of an
+attributed string: each of `Color` and `Weight` is that of the last
+range given that sets it, and the box that of the last range with a
+fill, border or padding. A range draws its box as one whatever other
+ranges color its runes, and breaks it where its line wraps or, in a
+`TextArea`, where a newline ends its paragraph, padded and rounded only
+at its ends, as CSS's `box-decoration-break: slice`. Calls add up, the
+ranges of each given after those of the calls before. A password shows
+none, and an input method's composition shows unstyled at the caret, or
+inside the box of a range around it.
+
+## Painting beside the lines
+
+`TrackLines()` returns a `ui.Reader[ui.TextLines]` of where a
+`TextArea` laid out its lines and how far it scrolled them, as of the
+window's last frame, for a gutter of line numbers or marks beside the
+text. The lines are the text's, between newlines: `Count()`, `Top(i)`
+from the top of the first line (`Top(Count())` is the text's height),
+`At(y)` the line at a height, and `Rows(i)`, where the rows of a line
+the area wraps start, in runes. `Origin` is where the first line starts
+inside the area's box, and `ScrollY` how far it scrolled: line `i` shows
+at `Origin.Y + Top(i) - ScrollY`. It changes after a frame that moved
+the lines, as an edit, a new width or a scroll do:
+
+```go
+area := ui.TextArea(code)
+lines := area.TrackLines()
+gutter := ui.Box().Style(s.Width(36), s.Overflow(s.Clip))
+gutter.Draw(func(p *ui.Painter, r ui.Rect) {
+	l := lines.Get()
+	for i := l.At(l.ScrollY); i < l.Count(); i++ {
+		y := r.Y + l.Origin.Y + l.Top(i) - l.ScrollY
+		if y > r.Y+r.H {
+			break
+		}
+		p.Text(p.ShapeText(strconv.Itoa(i+1), s.FontSize(11), 0), r.X+4, y, s.Palette.TextMuted)
+	}
+})
+ui.Effect(func() { lines.Get(); gutter.Repaint() })
+```
+
+The area lays out the lines in view and those around them; the heights
+of the others are estimated until they show, as the scroll bar's are.
 
 ## Long texts: TextBuffer
 
@@ -72,7 +144,7 @@ a version of it, readable from any goroutine, for nothing.
 ```go
 doc := ui.NewTextBuffer(contents)
 
-ui.TextAreaBuffer(doc).Style(ui.Style{Width: style.Fill, Height: style.Fill})
+ui.TextAreaBuffer(doc).Style(s.Width(style.Fill), s.Height(style.Fill))
 
 // Saving in the background, from the version as it is now.
 snap := doc.Snapshot()
@@ -99,7 +171,10 @@ Text inputs follow platform editing conventions:
   (Ctrl+arrows elsewhere) by word, Home/End (and Cmd+Left/Right on macOS)
   to the ends of the line, and Cmd+Up/Down (Ctrl+Home/End elsewhere) to
   the ends of the text. Add Shift to select. In a `TextArea`, Up, Down,
-  Page Up and Page Down move by wrapped lines and pages.
+  Page Up and Page Down move by wrapped lines and pages. On macOS the
+  Control keys of Emacs work as in the system's text fields: Control-A
+  and -E to the ends of the paragraph, -K deletes to its end, -B, -F,
+  -P and -N move, -H and -D delete a character.
 - Clipboard and history: Cmd+A, C, X, V, Z and Shift+Cmd+Z (plus Ctrl+Y on
   Windows and Linux) select all, copy, cut, paste, undo and redo. A
   `TextInput` replaces line breaks in pasted text with spaces.
@@ -122,7 +197,9 @@ ui.TextArea(notes).ContextMenu(func(m *ui.Menu) {
 ```
 
 The caret blinks on the window's clock while the window has the
-keyboard, and stops, asking for no frames, while it does not.
+keyboard, and stops, asking for no frames, while it does not. It stays
+shown once it has blinked for 30 seconds without a key or a move of the
+caret, so that an idle window sleeps.
 
 The editor keeps its caret, selection and undo history itself. Setting the
 signal from the app updates the displayed text, clears any composition and

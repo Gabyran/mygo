@@ -12,6 +12,9 @@ import (
 type tipper interface {
 	update()
 	pressed()
+	opened(id nodeID)
+	layerOpened(l *layer)
+	keyed(id nodeID)
 }
 
 // tooltipDelay is how long the pointer rests on an element before its tip
@@ -57,13 +60,13 @@ func (el Element) Tooltip[V StringValue](v V) Element {
 }
 
 // TooltipTruncated shows the element's text by it, as Tooltip does, only
-// while the layout cuts it: a label ending in "…" (Style.MaxLines), or text
-// on one line (Style.NoWrap) wider than its box. It is the text of the
+// while the layout cuts it: a label ending in "…" (s.MaxLines), or text
+// on one line (s.NoWrap) wider than its box. It is the text of the
 // element or of the texts inside it, as a button's label, which assistive
 // technology reads whole already:
 //
-//	ui.Text(file.Name).Style(ui.Style{MaxLines: 1}).TooltipTruncated()
-//	ui.Button(title).Style(ui.Style{MaxWidth: 160, NoWrap: true}).TooltipTruncated()
+//	ui.Text(file.Name).Style(s.MaxLines(1)).TooltipTruncated()
+//	ui.Button(title).Style(s.MaxWidth(160), s.NoWrap(true)).TooltipTruncated()
 func (el Element) TooltipTruncated() Element {
 	id := el.node()
 	if id == 0 {
@@ -86,10 +89,34 @@ func (e *engine) truncated(id nodeID) bool {
 		return false
 	}
 	if n.kind == kindText {
-		l, _, r, _ := e.style(id).edges()
+		s := e.style(id)
+		l, _, r, _ := s.edges()
 		w := max(n.w-l-r, 0)
 		tl := e.shape(id, w)
-		return tl != nil && (tl.Truncated || tl.Params.NoWrap && tl.Width > w+0.5)
+		if tl == nil || tl.Truncated {
+			return tl != nil
+		}
+		if !tl.Params.NoWrap {
+			return false
+		}
+		// Text that does not wrap is cut past its width, or where its
+		// width is its content's, past its parent's content, unless that
+		// scrolls.
+		if tl.Width > w+0.5 {
+			return true
+		}
+		if _, set := s.Width.Resolve(inf); set {
+			return false
+		}
+		x0, x1 := n.x+l, n.x+l+tl.Width
+		if p := n.parent; p != 0 {
+			ps := e.style(p)
+			if sx, _ := ps.scrolls(); !sx {
+				pl, _, pr, _ := ps.edges()
+				return x0 < pl-0.5 || x1 > e.n(p).w-pr+0.5
+			}
+		}
+		return false
 	}
 	for c := n.first; c != 0; c = e.n(c).next {
 		if e.truncated(c) {
@@ -127,9 +154,9 @@ func (e *engine) fullText(id nodeID) string {
 // TooltipBase with the theme's look, a dark box around the text:
 //
 //	ui.TooltipBase(save, "Save (⌘S)", func(tip ui.Element) {
-//		tip.Style(ui.Style{Direction: s.Horizontal, Gap: 6, Padding: s.Pad(4, 8), Radius: 8, Background: s.Palette.Surface})
+//		tip.Style(s.Direction(s.Horizontal), s.Gap(6), s.Padding(4, 8), s.Radius(8), s.Background(s.Palette.Surface))
 //		ui.Text("Save")
-//		ui.Text("⌘S").Style(ui.Style{TextColor: s.Palette.TextMuted})
+//		ui.Text("⌘S").Style(s.TextColor(s.Palette.TextMuted))
 //	})
 func TooltipBase[V StringValue](anchor Element, text V, fn func(tip Element)) {
 	id := anchor.node()
@@ -186,11 +213,14 @@ type tipState struct {
 	// looks make the tips of TooltipBase, by their anchors; style is the
 	// app's look of the others' (SetTooltipStyle).
 	looks map[nodeID]func(tip Element)
-	style Style
+	style style.Attr
 }
 
-func (t *tipState) delay() (time.Duration, time.Duration) {
-	d := t.e.theme.TooltipDelay
+// delay returns how long the pointer rests on id before its tip shows,
+// and for how long after a tip went the next shows at once: the
+// TooltipDelay of id's theme, a Themed's around it too.
+func (t *tipState) delay(id nodeID) (time.Duration, time.Duration) {
+	d := t.e.themeOf(id).TooltipDelay
 	switch {
 	case d < 0:
 		return 0, 0
@@ -241,8 +271,15 @@ func (t *tipState) update() {
 	if focus != t.focus {
 		t.focus, t.focusSince = focus, now
 	}
-	if t.dismissed != 0 && t.dismissed != hover && t.dismissed != focus {
+	if t.dismissed != 0 && t.dismissed != hover && t.dismissed != focus && !t.opens(t.dismissed) {
 		t.dismissed = 0
+	}
+	// An element whose menu or popover shows hides its tip, until the
+	// pointer and the focus leave it once that closed.
+	for _, id := range [2]nodeID{hover, focus} {
+		if id != 0 && t.opens(id) {
+			t.dismissed = id
+		}
 	}
 	if hover == t.dismissed {
 		hover = 0
@@ -264,12 +301,13 @@ func (t *tipState) update() {
 	if want == t.shown && link == t.link && t.waiting == 0 || want != 0 && want == t.waiting && link == t.waitLink {
 		return
 	}
-	delay, warmFor := t.delay()
-	warm := t.shown != 0 || !t.hidden.IsZero() && now.Sub(t.hidden) <= warmFor
+	shown := t.shown
 	t.hide()
 	if want == 0 {
 		return
 	}
+	delay, warmFor := t.delay(want)
+	warm := shown != 0 || !t.hidden.IsZero() && now.Sub(t.hidden) <= warmFor
 	if now0 || warm || delay == 0 {
 		t.show(want, link)
 		return
@@ -289,11 +327,64 @@ func (t *tipState) update() {
 	})
 }
 
+// opens reports whether a layer opened by id shows: its menu, popover
+// or popup, placed by it or opened from it.
+func (t *tipState) opens(id nodeID) bool {
+	for _, l := range t.e.layers {
+		if l != &t.l && !l.ghost && (l.anchor == id || l.byFrom && l.from == id) {
+			return true
+		}
+	}
+	return false
+}
+
+// opened hides the tip of id, whose menu or popover opens, until the
+// pointer and the focus leave it once that closed.
+func (t *tipState) opened(id nodeID) {
+	if id != t.hover && id != t.focus {
+		// Opened by the app, the pointer and the focus elsewhere.
+		return
+	}
+	t.dismissed = id
+	if t.shown == id || t.waiting == id {
+		t.hide()
+	}
+}
+
+// layerOpened hides the tip of the element l is placed by or opened
+// from, as its menu, popover or popup opens.
+func (t *tipState) layerOpened(l *layer) {
+	switch {
+	case l == &t.l:
+	case l.anchor != 0:
+		t.opened(l.anchor)
+	case l.byFrom && l.from != 0:
+		t.opened(l.from)
+	}
+}
+
 func (t *tipState) pressed() {
+	if x := t.e.ext[t.hover]; x != nil && x.accessDisabled && x.role != RoleMenuButton && x.onMenu == nil {
+		// One read as unavailable keeps its tip, which says why its press
+		// does nothing; one opening a menu does not.
+		return
+	}
 	if t.hover != 0 {
 		t.dismissed = t.hover
 	}
 	t.hide()
+}
+
+// keyed hides the tip of id, which the keys clicked, as a press does,
+// until the pointer and the focus leave it.
+func (t *tipState) keyed(id nodeID) {
+	if id != t.focus && id != t.hover {
+		return
+	}
+	t.dismissed = id
+	if t.shown == id || t.waiting == id {
+		t.hide()
+	}
 }
 
 // show shows the tip of id, or of its link run link.
@@ -333,12 +424,12 @@ func (t *tipState) show(id nodeID, link int) {
 				return
 			}
 		}
-		tip.baseStyle(Style{
-			MaxWidth: 320, Padding: style.Pad(4, 8), Radius: 5,
-			Background: style.Palette.Inverse, TextColor: style.Palette.InverseText,
-			FontSize: e.themeOf(id).FontSize - 1,
-			Shadow:   style.Shadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.2)},
-		}.With(overlayMotion()).With(t.style)).Role(RoleTooltip)
+		tip.baseStyle(
+			style.MaxWidth(320), style.Padding(4, 8), style.Radius(5),
+			style.Background(style.Palette.Inverse), style.TextColor(style.Palette.InverseText),
+			style.FontSize(e.themeOf(id).FontSize-1),
+			style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.2)}), t.style,
+		).Role(RoleTooltip)
 		Text(t.text)
 	})
 }
@@ -359,12 +450,11 @@ func (t *tipState) hide() {
 
 // SetTooltipStyle styles the tips of the window's Element.Tooltip, over
 // the theme's look: their colors, radius and size, or the motion they
-// show and go with (Transition, Enter and Exit; empty Enter and Exit
-// styles turn off the theme's fade). TooltipBase's tips are styled by
-// their own function.
+// show and go with (Animate, Enter and Exit; without them they show and
+// go at once). TooltipBase's tips are styled by their own function.
 //
-//	c.SetTooltipStyle(ui.Style{Radius: 8, Background: s.Palette.Surface, TextColor: s.Palette.Text})
-func (c *Context) SetTooltipStyle(st Style) {
+//	c.SetTooltipStyle(s.Of(s.Radius(8), s.Background(s.Palette.Surface), s.TextColor(s.Palette.Text)))
+func (c *Context) SetTooltipStyle(st style.Attr) {
 	e := c.e
 	t, _ := e.tips.(*tipState)
 	if t == nil {

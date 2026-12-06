@@ -182,7 +182,7 @@ func TestRouterView(t *testing.T) {
 	var note string
 	made := 0
 	tt := NewTester(func() {
-		Column().Style(Style{Width: style.Fill, Height: style.Fill}).Children(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			Row().Children(func() {
 				BackButton(r)
 				ForwardButton(r)
@@ -362,7 +362,7 @@ func TestRouterFocus(t *testing.T) {
 	r.Transition = PageNone // pages show at once, to click at once
 	name := NewSignal("")
 	tt := NewTester(func() {
-		Row().Style(Style{Width: style.Fill, Height: style.Fill, Align: style.Stretch}).Children(func() {
+		Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
 			Column().Children(func() {
 				Button("Open settings").OnClick(func() { r.Push("/settings") })
 			})
@@ -513,8 +513,8 @@ func TestRouterLayouts(t *testing.T) {
 func TestRouterSwitchBudget(t *testing.T) {
 	r := NewRouter("/a")
 	tt := NewTester(func() {
-		Row().Style(Style{Width: style.Fill, Height: style.Fill, Align: style.Stretch}).Children(func() {
-			Column().Style(Style{Width: 150}).Children(func() {
+		Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+			Column().Style(style.Width(150)).Children(func() {
 				for i := range 200 {
 					Textf("Item %d", i)
 				}
@@ -534,15 +534,17 @@ func TestRouterSwitchBudget(t *testing.T) {
 	d := diff(tt.Stats(), before)
 	// The page's texts break their lines again, twice: a row measures a
 	// child that grows at its own width, then at the width it gives it.
+	// The page, fading in, paints into its layer, and again flat where
+	// nothing in it overlaps, as one system's fonts have it (group.go).
 	// The 200 items beside it are not measured, nor painted.
-	if d.Made != 0 || d.Shaped > 10 || d.Measured > 20 || d.Arranged > 10 || d.Painted > 15 {
+	if d.Made != 0 || d.Shaped > 10 || d.Measured > 20 || d.Arranged > 10 || d.Painted > 21 {
 		t.Errorf("back to a page kept: %+v, want only the router's box and its ancestors", d)
 	}
 	before = tt.Stats()
 	r.Push("/c")
 	tt.Frame()
 	d = diff(tt.Stats(), before)
-	if d.Made > 8 || d.Shaped > 15 || d.Measured > 20 || d.Painted > 15 {
+	if d.Made > 8 || d.Shaped > 15 || d.Measured > 20 || d.Painted > 21 {
 		t.Errorf("to a new page: %+v, want only the page's nodes", d)
 	}
 }

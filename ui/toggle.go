@@ -8,7 +8,7 @@ import (
 // toggleLooks are the looks of toggles, radio buttons and check box
 // groups, under the app's, made as the first is.
 type toggleLooks struct {
-	toggle, toggleBase, radio, radioBase, dot, dotOn, group, checks Style
+	toggle, toggleBase, radio, radioBase, dot, dotOn, group, checks style.Attr
 }
 
 var toggleLooksMade *toggleLooks
@@ -16,21 +16,20 @@ var toggleLooksMade *toggleLooks
 func toggleLooksOf() *toggleLooks {
 	return looks(&toggleLooksMade, func() *toggleLooks {
 		return &toggleLooks{
-			toggle: buttonStyle.With(Style{
-				NoShrink: true, NoWrap: true,
-				Checked: &Style{Background: style.Palette.SurfacePressed},
-			}),
-			toggleBase: Style{Direction: style.Horizontal, Align: style.Center, Justify: style.Center, NoShrink: true},
-			radioBase:  Style{Direction: style.Horizontal, Align: style.Center, NoShrink: true},
-			radio:      Style{Direction: style.Horizontal, Align: style.Center, NoShrink: true, Gap: 8, Cursor: style.CursorDefault},
-			dot: Style{
-				Width: 16, Height: 16, Radius: 8, NoShrink: true,
-				Background: style.Palette.Background, BorderWidth: 1, BorderColor: style.Palette.BorderStrong,
-				Hover: &Style{BorderColor: style.Palette.Accent},
-			},
-			dotOn:  Style{Background: style.Palette.Accent, BorderColor: style.Palette.Accent},
-			group:  Style{Gap: 8, NoShrink: true},
-			checks: Style{Gap: 8, Padding: style.Pad(0, 0, 0, 24)},
+			toggle: style.Of(buttonStyle.get(),
+				style.NoShrink(true), style.NoWrap(true),
+				style.Checked(style.Background(style.Palette.SurfacePressed))),
+			toggleBase: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)),
+			radioBase:  style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.NoShrink(true)),
+			radio:      style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.NoShrink(true), style.Gap(8), style.Cursor(style.CursorDefault)),
+			dot: style.Of(
+				style.Width(16), style.Height(16), style.Radius(8), style.NoShrink(true),
+				style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.BorderStrong),
+				style.GroupHover(style.BorderColor(style.Palette.Accent)),
+			),
+			dotOn:  style.Of(style.Background(style.Palette.Accent), style.BorderColor(style.Transparent), style.GroupHover(style.BorderColor(style.Transparent))),
+			group:  style.Of(style.Gap(8), style.NoShrink(true)),
+			checks: style.Of(style.Gap(8), style.Padding(0, 0, 0, 24)),
 		}
 	})
 }
@@ -39,14 +38,15 @@ func toggleLooksOf() *toggleLooks {
 // over when clicked, or with Space or Enter while it has the focus, and
 // that assistive technology sees as a toggle button, pressed while on
 // holds true. Toggle is ToggleBase with the theme's look; give it
-// children and a Style of your own.
+// children and style attributes of your own.
 func ToggleBase(on *Signal[bool]) Element {
 	return toggleBase(cur(), on)
 }
 
 func toggleBase(c *Context, on *Signal[bool]) Element {
 	el := c.add(kindBox).baseStyle(toggleLooksOf().toggleBase).Focusable().Role(RoleToggleButton).Checked(on)
-	el.OnClick(func() { on.Set(!on.Peek()) })
+	e, id := c.e, el.id
+	el.OnClick(func() { setByUser(e, id, on, !on.Peek()) })
 	return el
 }
 
@@ -90,13 +90,16 @@ func ToggleGroup(fn func()) *ChoiceElement {
 	// The toggles and buttons fn made take the look of segments, but
 	// for those the app styled.
 	tl := toggleLooksOf()
-	toggle, button := e.styles.intern(tl.toggle), e.styles.intern(buttonStyle)
-	segment := e.styles.intern(cl.segment.With(Style{Checked: tl.segmentOn()}))
+	toggle, button := e.styles.styleID(tl.toggle), e.styles.styleID(buttonStyle.get())
+	segment := e.styles.styleID(cl.segment)
 	e.eachShown(id, func(n nodeID) {
 		nd := e.n(n)
 		if n == id || nd.base != toggle && nd.base != button {
 			return
 		}
+		// Segments, to assistive technology too, as AppKit's subrole
+		// AXSegment says.
+		e.x(n).states |= platform.AccessSegment
 		if nd.style == nd.base {
 			e.setStyle(n, segment)
 		}
@@ -108,12 +111,6 @@ func ToggleGroup(fn func()) *ChoiceElement {
 	}
 	el.OnKey(func(k KeyEvent) bool { return e.groupKey(id, k, false) })
 	return ch
-}
-
-// segmentOn is how a toggle that is on looks as a segment: raised from
-// the track, as the segment chosen of a Segmented.
-func (l *toggleLooks) segmentOn() *Style {
-	return choiceLooksOf().segment.Checked
 }
 
 // roveIn makes the members of the group id one stop of Tab, the first
@@ -202,7 +199,7 @@ type radioOn struct{ on *Memo[bool] }
 // value into selected when clicked, or with Space or Enter while it has
 // the focus, and that assistive technology sees as a radio button, on
 // while selected holds value. Radio is RadioBase with the theme's look;
-// give it children and a Style of your own, whose Checked style shows
+// give it children and style attributes of your own, whose s.Checked shows
 // while it is on.
 func RadioBase[T comparable](selected *Signal[T], value T) Element {
 	el, _ := radioBase(cur(), selected, value)
@@ -212,7 +209,8 @@ func RadioBase[T comparable](selected *Signal[T], value T) Element {
 func radioBase[T comparable](c *Context, selected *Signal[T], value T) (Element, *Memo[bool]) {
 	on := NewMemo(func() bool { return selected.Get() == value })
 	el := c.add(kindBox).baseStyle(toggleLooksOf().radioBase).Focusable().Role(RoleRadio).Checked(on)
-	el.OnClick(func() { selected.Set(value) })
+	e, id := c.e, el.id
+	el.OnClick(func() { setByUser(e, id, selected, value) })
 	c.e.x(el.id).widget = radioOn{on}
 	return el, on
 }
@@ -224,24 +222,30 @@ func Radio[T comparable](selected *Signal[T], value T, label string) Element {
 	c := cur()
 	l := toggleLooksOf()
 	el, on := radioBase(c, selected, value)
-	el.baseStyle(l.radio)
+	// The dot lights up as the pointer comes over the radio button, its
+	// label too, and rings its focus.
+	el.baseStyle(l.radio).Group().FocusRing(false)
+	id := el.id
 	el.Children(func() {
 		dot := c.add(kindBox).baseStyle(l.dot)
-		dot.Style(func() Style {
+		dot.Style(style.Dynamic(func() style.Attr {
 			if on.Get() {
 				return l.dotOn
 			}
-			return Style{}
-		})
+			return style.Attr{}
+		}))
 		// The dot inside, drawn as the style changes repaint it.
 		dot.Draw(func(p *Painter, r Rect) {
 			if on.Peek() {
 				const d = 6
 				p.Fill(Rect{r.X + (r.W-d)/2, r.Y + (r.H-d)/2, d, d}, style.Palette.AccentText, d/2)
 			}
+			p.partRing(id, r, 8)
 		})
+		Effect(func() { el.FocusVisible(); dot.Repaint() })
 		if label != "" {
-			Text(label)
+			// The radio button's baseline is its label's.
+			c.e.x(Text(label).id).baseline = true
 		}
 	})
 	if label != "" {
@@ -254,7 +258,7 @@ func Radio[T comparable](selected *Signal[T], value T, label string) Element {
 // RadioBase), which are one stop of Tab: Tab goes to the one chosen, or
 // the first while none is, and the arrows choose among them, round, as
 // do Home and End. Assistive technology sees a radio group; name it with
-// Label. Make it a row with a Style of Direction Horizontal.
+// Label. Make it a row with s.Direction(s.Horizontal).
 //
 //	size := ui.NewSignal("Medium")
 //	ui.RadioGroup(func() {
@@ -265,7 +269,7 @@ func Radio[T comparable](selected *Signal[T], value T, label string) Element {
 func RadioGroup(fn func()) Element {
 	c := cur()
 	e := c.e
-	el := c.add(kindBox).baseStyle(toggleLooksOf().group).Role(RoleRadioGroup)
+	el := c.add(kindBox).baseStyle(toggleLooksOf().group).Role(RoleRadioGroup).control()
 	id := el.id
 	el.Children(fn)
 	members := e.roveIn(id)
@@ -308,14 +312,11 @@ func CheckboxGroup(label string, fn func()) Element {
 	l := toggleLooksOf()
 	g := c.add(kindBox).baseStyle(l.group)
 	g.Children(func() {
-		head := c.add(kindBox).baseStyle(Style{Direction: style.Horizontal, Align: style.Center, Gap: 8, Cursor: style.CursorDefault}).
-			Focusable().Role(RoleCheckBox).Label(label)
+		head := c.add(kindBox).baseStyle(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Cursor(style.CursorDefault)).
+			Focusable().Role(RoleCheckBox).control().Label(label).Group().FocusRing(false)
 		var box Element
 		head.Children(func() {
-			box = c.add(kindBox).baseStyle(Style{
-				Width: 16, Height: 16, Radius: 4, BorderWidth: 1, BorderColor: style.Palette.BorderStrong,
-				Background: style.Palette.Background, NoShrink: true,
-			})
+			box = c.add(kindBox).baseStyle(checkBoxStyle.get())
 			Text(label)
 		})
 		list := c.add(kindBox).baseStyle(l.checks).Role(RoleGroup).Label(label)
@@ -345,18 +346,20 @@ func CheckboxGroup(label string, fn func()) Element {
 			return 2
 		})
 		head.Checked(func() bool { return state.Get() == 1 })
-		box.Style(func() Style {
+		box.Style(style.Dynamic(func() style.Attr {
 			if state.Get() != 0 {
-				return Style{Background: style.Palette.Accent, BorderColor: style.Palette.Accent}
+				return checkedBoxStyle.get()
 			}
-			return Style{}
-		})
+			return style.Attr{}
+		}))
+		hid := head.id
 		box.Draw(func(p *Painter, r Rect) {
 			if s := state.Peek(); s != 0 {
 				paintCheck(p, r, s == 2)
 			}
+			p.partRing(hid, r, 4)
 		})
-		hid := head.id
+		Effect(func() { head.FocusVisible(); box.Repaint() })
 		e.x(hid).access = func(n *platform.AccessNode) {
 			if state.Peek() == 2 {
 				n.States |= platform.AccessMixed
@@ -368,8 +371,15 @@ func CheckboxGroup(label string, fn func()) Element {
 		})
 		head.OnClick(func() {
 			all := state.Peek() != 1
+			changed := false
 			for _, b := range boxes {
+				changed = changed || b.Peek() != all
 				b.Set(all)
+			}
+			if changed {
+				// The group's OnChange; its boxes' run for their own
+				// clicks.
+				e.userChanged(g.id)
 			}
 		})
 	})

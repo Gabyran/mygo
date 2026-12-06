@@ -62,7 +62,7 @@ recognized by the engine:
   or marks the field read-only.
 - `PointerCursor(x, y float32) s.Cursor`: returns a cursor shape for the
   pointer's element-relative position (`0` falls back to the element's
-  `Style.Cursor`).
+  `s.Cursor`).
 - `Command(name string, run bool) bool`: handles Edit and Format menu
   commands (`"copy"`, `"cut"`, `"paste"`, `"selectAll"`, `"delete"`,
   etc.) while focused; returns whether the command is enabled, and runs
@@ -102,7 +102,7 @@ produces a `*text.Layout` using Core Text, DirectWrite or Pango. Positive
 paragraph or line and reshape only what an edit touches:
 
 ```go
-layout := ui.ShapeText(paragraph, ui.Style{FontSize: 16}, availableWidth)
+layout := ui.ShapeText(paragraph, s.FontSize(16), availableWidth)
 x, y, h := layout.Caret(runeIndex)
 idx := layout.IndexAt(pointerX, pointerY)
 rects := layout.Selection(startRune, endRune)
@@ -123,8 +123,9 @@ For single-line glyph-by-glyph placement, see `ui.Shape` and
 `ShapeText` lays a string, each span in the font its `Style` gives over
 `style`'s, with its inline objects (`ObjectWidth`, `ObjectHeight`,
 `ObjectDescent`, whose boxes are the layout's glyphs marked `Object`) and
-its `BaselineShift`. Paint it with `p.TextColored`, giving each rune its
-span's color. `ui.ShapeRichTextWith(spans, style, ui.TextShape{...})`
+its `BaselineShift`. Paint it with `p.TextSpans(layout, spans, x, y,
+color)`, with its spans' colors, backgrounds and lines, or with
+`p.TextColored`, giving each rune a color of your own. `ui.ShapeRichTextWith(spans, style, ui.TextShape{...})`
 lays it out as the paragraphs of a rich text editor or of a book:
 
 - `Align` aligns the lines within `Width`: `s.Start`, `s.Center` or
@@ -138,10 +139,10 @@ lays it out as the paragraphs of a rich text editor or of a book:
   side its paragraph starts at, and wraps it that much narrower, as CSS's
   `text-indent`; lines after a newline are not indented.
 - `NoBreakWords` lets a word wider than `Width` overflow it rather than
-  break; `Balance` and `Pretty` wrap as `Style`'s do.
+  break; `Balance` and `Pretty` wrap as `s.Balance` and `s.Pretty` do.
 
 ```go
-layout := ui.ShapeRichTextWith(spans, ui.Style{FontSize: 17, LineHeight: 1.5},
+layout := ui.ShapeRichTextWith(spans, s.Of(s.FontSize(17), s.LineHeight(1.5)),
 	ui.TextShape{Width: column, Justify: true, Indent: 17 * 1.2})
 ```
 
@@ -160,7 +161,7 @@ differ at a bidirectional boundary or a wrapped line. A layout's
 `CaretAt` paints that edge, `PositionAt` keeps it when hit-testing, and
 `MoveCaret(position, direction)` moves one grapheme left (negative) or
 right (positive) as the text shows. `SelectionRanges(anchor, caret)`
-maps a visual selection to `ui.TextRange`s, which can have gaps in
+maps a visual selection to `ui.RuneRange`s, which can have gaps in
 mixed-direction text:
 
 ```go

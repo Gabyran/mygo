@@ -13,11 +13,11 @@ import (
 func edgeOver(e ScrollEdge) *ui.Tester {
 	view := func() {
 		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
-			s := ui.Style{Position: style.Absolute, Left: style.Px(0), Right: style.Px(0), Height: style.Px(40)}
+			s := style.Of(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Height(40))
 			if e.Bottom {
-				s.Bottom = style.Px(0)
+				s = style.Of(s, style.Bottom(0))
 			} else {
-				s.Top = style.Px(0)
+				s = style.Of(s, style.Top(0))
 			}
 			ui.Box().Style(s).Material(e)
 		})
@@ -64,7 +64,7 @@ func TestHardScrollEdge(t *testing.T) {
 	// Over white, the hairline shows: 90% of it.
 	view := func() {
 		ui.Box().Style(filled(style.RGB(255, 255, 255))).Children(func() {
-			ui.Box().Style(ui.Style{Position: style.Absolute, Left: style.Px(0), Right: style.Px(0), Top: style.Px(0), Height: style.Px(40)}).
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Height(40)).
 				Material(ScrollEdge{Hard: true})
 		})
 	}
@@ -84,6 +84,22 @@ func TestHardScrollEdge(t *testing.T) {
 	}
 	if got := pixelAt(wt.Image(), 100, 40)[0]; got > 80 {
 		t.Errorf("a dark hard edge over white is %d", got)
+	}
+}
+
+// A hard edge over a background that differs in light and dark mode, as
+// an app's palette of LightDark pairs, lays the theme's side over the
+// content. It read the pair's own RGB, none, and showed black in light
+// mode: a player bar dark over a light page.
+func TestHardScrollEdgeLightDark(t *testing.T) {
+	tt := edgeOver(ScrollEdge{Hard: true, Background: style.LightDark(style.RGB(255, 255, 255), style.RGB(20, 20, 20))})
+	// As over white, its light side: 212.
+	if got := pixelAt(tt.Image(), 100, 40)[0]; got < 210 || got > 213 {
+		t.Errorf("in light mode, the edge is %d", got)
+	}
+	tt.SetDark(true)
+	if got := pixelAt(tt.Image(), 100, 40)[0]; got > 40 {
+		t.Errorf("in dark mode, the edge is %d", got)
 	}
 }
 

@@ -3,7 +3,7 @@
 `Element.Draw` 在元素的背景之后、子元素之前直接绘制到元素的盒子中，使用以窗口 DIP 为单位的 `*ui.Painter`：
 
 ```go
-ui.Box().Style(ui.Style{Height: 120}).Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Height(120)).Draw(func(p *ui.Painter, r ui.Rect) {
 	var wave ui.Path
 	for i := 0; i <= 100; i++ {
 		x := r.X + r.W*float32(i)/100
@@ -22,7 +22,7 @@ ui.Box().Style(ui.Style{Height: 120}).Draw(func(p *ui.Painter, r ui.Rect) {
 
 ```go
 var box ui.Element
-ui.Box().Ref(&box).Style(ui.Style{Height: 40}).Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Ref(&box).Style(s.Height(40)).Draw(func(p *ui.Painter, r ui.Rect) {
 	p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * float32(level.Peek()), H: r.H}, s.Palette.Accent, 4)
 })
 ui.Effect(func() {
@@ -109,13 +109,26 @@ p.FillPath(donut, s.Palette.Accent)
 用 `p.ShapeText(text, style, width)`（或 `c.ShapeText` / `ui.ShapeText`，`width == 0` 表示不换行）排版一个段落，并用 `p.Text(layout, x, y, color)` 绘制它：
 
 ```go
-ui.Box().Style(ui.Style{Width: 200, Height: 40}).Draw(func(p *ui.Painter, r ui.Rect) {
-	l := p.ShapeText("42%", ui.Style{FontWeight: s.Semibold}, 0)
+ui.Box().Style(s.Width(200), s.Height(40)).Draw(func(p *ui.Painter, r ui.Rect) {
+	l := p.ShapeText("42%", s.FontWeight(s.Semibold), 0)
 	p.Text(l, r.X+(r.W-l.Width)/2, r.Y+(r.H-l.Height)/2, s.Palette.TextMuted)
 })
 ```
 
 `p.TextColored(layout, x, y, baseColor, colorAt)` 按字符覆盖颜色，`p.Decorate(layout, x, y, from, to, color, underline, strike)` 在一段字符范围上绘制下划线和删除线。
+
+`p.RichText(x, y, width, spans...)` 像 `RichText` 显示它们那样绘制 `[]ui.Span`，片段未设置的字体和文字颜色取主题的，并返回它所占的大小：每个片段的 `Background`（由其 `Padding` 和 `Radius` 加内边距、圆角）、`TextColor`、`Underline`、`Strikethrough`（波浪线、点线，用其 `DecorationColor`）、`TextShadow` 和 `TextStroke`。`p.TextSpans(layout, spans, x, y, color)` 以同样方式，用其片段绘制 `ui.ShapeRichText` 或 `ui.ShapeRichTextWith` 的排版：
+
+```go
+spans := []ui.Span{
+	{Text: "⌘K", Style: s.Of(s.Background(s.Palette.Surface), s.Padding(0, 4), s.Radius(4))},
+	{Text: " to search", Style: s.TextColor(s.Palette.TextMuted)},
+}
+ui.Box().Style(s.Height(24)).Draw(func(p *ui.Painter, r ui.Rect) {
+	l := ui.ShapeRichText(spans, s.FontSize(12), 0)
+	p.TextSpans(l, spans, r.X+(r.W-l.Width)/2, r.Y, s.Palette.Text)
+})
+```
 
 对于基于网格的文本，例如终端，`ui.Shape(str, font)` 用 `ui.Font`（`Family`、`Size`、`Weight`、`Italic`、`Features`、`Lang`、`Thicken`、`Antialiased`）塑形单行文本，并按视觉顺序返回 `[]ui.Glyph`（`Cluster`、`Runes`、`X`、`Advance`、`RTL`）。调整每个字形的 `X`，然后用 `p.Glyphs(glyphs, x, baselineY, color)` 绘制。`font.Metrics()` 返回 `Ascent`、`Descent` 和 `LineGap`；`p.Scale()` 返回每 DIP 的设备像素数。`ui.Shape` 不缓存输出，因此跨帧绘制时要保留这个切片。
 
@@ -168,7 +181,7 @@ p.Transform(ui.Rotation(angle).Around(r.X+r.W/2, r.Y+r.H/2), func() {
 ```go
 grid := ui.NewCanvas(400, 300) // pixels
 drawn := false
-ui.Box().Style(ui.Style{Width: 400, Height: 300}).Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Width(400), s.Height(300)).Draw(func(p *ui.Painter, r ui.Rect) {
 	if !drawn {
 		drawn = true
 		grid.Draw(p, func(cp *ui.Painter) {
@@ -198,7 +211,7 @@ ui.Box().Style(ui.Style{Width: 400, Height: 300}).Draw(func(p *ui.Painter, r ui.
 - `p.Now()` 返回这一帧的时间戳，`p.ReduceMotion()` 报告系统是否偏好减少动效，`p.AnimationFrame()`（或 `p.RepaintNext()`）安排元素在下一个显示帧重绘：
 
 ```go
-ui.Box().Style(ui.Style{Height: 4}).Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Height(4)).Draw(func(p *ui.Painter, r ui.Rect) {
 	if p.ReduceMotion() {
 		p.Fill(r, s.Palette.Accent, 2)
 		return
@@ -211,7 +224,19 @@ ui.Box().Style(ui.Style{Height: 4}).Draw(func(p *ui.Painter, r ui.Rect) {
 
 `Draw` 动画只绘制该元素及其祖先，不运行绑定，也不重新布局；元素被滚出视图或窗口不可见时，它便停止请求帧。
 
-`p.AnimationFrameRate(fps)` 是用于以下绘制的 `AnimationFrame`：每秒 `fps` 帧时看起来与按显示器刷新率一样流畅，例如转动的唱片、缓慢的波浪或电平表。窗口按这个频率重绘它，而不是每次刷新都重绘（ProMotion 显示器上每秒 120 次），并在可以的地方（macOS）让显示器也按这个频率刷新，以节省电量。这个频率会向上取整为显示器能均匀显示的值：120 Hz 显示器上为每秒 60、40 或 30 帧。窗口按其中请求最快的频率绘制。对于每帧推进状态的模拟和绘制，用调用 `Repaint` 的帧循环（`ui.OnFrame`，见[动效](motion.md#帧循环)）。
+`p.AnimationFrameRate(fps)` 是用于以下绘制的 `AnimationFrame`：每秒 `fps` 帧时看起来与按显示器刷新率一样流畅，例如转动的唱片、缓慢的波浪或电平表。窗口按这个频率重绘它，而不是每次刷新都重绘（ProMotion 显示器上每秒 120 次），并在可以的地方（macOS）让显示器也按这个频率刷新，以节省电量。这个频率会向上取整为显示器能均匀显示的值：120 Hz 显示器上为每秒 60、40 或 30 帧。窗口按其中请求最快的频率绘制。
+
+`p.RepaintAfter(d)` 在 `d` 之后重绘元素，用于到那时才变化的绘制，例如显示分钟的时钟，或每秒走 8 步的加载指示器：那一帧只重绘它，不运行绑定，也不布局。每次 `Draw` 绘制时都调用它，为下一次变化做准备；一次绘制中请求的多个时间，以最早的为准。测试用 `tt.Advance(d)` 推进时间：
+
+```go
+ui.Box().Draw(func(p *ui.Painter, r ui.Rect) {
+	now := p.Now()
+	app.drawClock(p, r, now)
+	p.RepaintAfter(now.Truncate(time.Minute).Add(time.Minute).Sub(now))
+})
+```
+
+对于每帧推进状态的模拟和绘制，用调用 `Repaint` 的帧循环（`ui.OnFrame`，见[动效](motion.md#帧循环)）。
 
 自定义材质和 GPU 着色器见 [`Element.Material`](styling.md#材质和效果)、[着色器](shaders.md)和 [Liquid Glass](../plugins/glass.md)。样式上的声明式过渡见[动效](motion.md)。
 

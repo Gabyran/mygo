@@ -42,7 +42,7 @@ func TestTesterAccess(t *testing.T) {
 			})
 			Button("More").Expanded(open).OnClick(func() { open.Set(!open.Peek()) })
 			Button("Save").Disabled(true)
-			Box().Style(Style{Width: 24, Height: 24}).Label("Disk").Description("Disk full")
+			Box().Style(style.Width(24), style.Height(24)).Label("Disk").Description("Disk full")
 		})
 	}, 400, 600)
 
@@ -142,7 +142,7 @@ func TestAccessProperties(t *testing.T) {
 				Column().Role(RoleGroup).Label("1 of 3").RoleDescription("slide")
 			})
 			Button("Fruit").HasPopup(PopupListBox)
-			Box().Style(Style{Width: 8, Height: 100}).Focusable().Role(RoleSlider).Label("Gain").
+			Box().Style(style.Width(8), style.Height(100)).Focusable().Role(RoleSlider).Label("Gain").
 				Range(0, 100, level).Step(5).Value(valueText).Orientation(Vertical)
 			Column().Role(RoleToolbar).Label("Tools").Orientation(Horizontal)
 			Box().Role(RoleSeparator).Label("Rule").Orientation(Horizontal | Vertical)
@@ -217,13 +217,15 @@ func TestAccessKeyShortcuts(t *testing.T) {
 	want := map[string]string{
 		"Search": "Ctrl+K",
 		"Redo":   "Ctrl+Shift+Z Ctrl+Y",
-		"Help":   "Win+Alt+F1",
+		"Help":   "Super+Alt+F1",
 		"Close":  "Escape",
 		"Share":  "",
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		want["Search"], want["Redo"], want["Help"] = "⌘K", "⇧⌘Z ⌘Y", "⌥⌘F1"
+		want["Search"], want["Redo"], want["Help"], want["Close"] = "⌘K", "⇧⌘Z ⌘Y", "⌥⌘F1", "⎋"
+	case "windows":
+		want["Help"] = "Win+Alt+F1"
 	}
 	for name, keys := range want {
 		if a := accessOf(t, tt, RoleButton, name); a.KeyShortcuts != keys {
@@ -310,8 +312,8 @@ func TestAccessError(t *testing.T) {
 func TestBusyCursor(t *testing.T) {
 	busy := NewSignal(true)
 	tt := NewTester(func() {
-		Column().Style(Style{Width: style.Fill, Height: style.Fill}).Busy(busy).Children(func() {
-			Box().Style(Style{Width: 100, Height: 40, Cursor: style.CursorPointer}).Label("Link")
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Busy(busy).Children(func() {
+			Box().Style(style.Width(100), style.Height(40), style.Cursor(style.CursorPointer)).Label("Link")
 		})
 	}, 300, 200)
 	tt.MoveTo(Point{200, 150})
@@ -337,7 +339,7 @@ func TestTesterAccessAll(t *testing.T) {
 	tt := NewTester(func() {
 		Column().Children(func() {
 			Button("Save")
-			ButtonBase().Children(func() { Box().Style(Style{Width: 16, Height: 16}) })
+			ButtonBase().Children(func() { Box().Style(style.Width(16), style.Height(16)) })
 			ButtonBase().Label("Close")
 		})
 	}, 300, 200)
@@ -365,5 +367,28 @@ func TestAccessPropsWin(t *testing.T) {
 	}, 300, 100)
 	if z := accessOf(t, tt, RoleSlider, "Zoom"); z.Min != 25 || z.Max != 400 || z.Now != 212.5 || z.Value != "212 percent" {
 		t.Errorf("Zoom: %+v", z)
+	}
+}
+
+// A placeholder given a function, signal or memo follows it, and so does
+// the name it gives a field the app named not.
+func TestPlaceholderFollows(t *testing.T) {
+	ph := NewSignal("Your name")
+	tt := NewTester(func() {
+		Column().Children(func() {
+			TextInput(NewSignal("")).Placeholder(ph)
+			TextArea(NewSignal("")).Placeholder(func() string { return ph.Get() + "…" }).Label("Bio")
+		})
+	}, 400, 300)
+	if f := accessOf(t, tt, RoleTextField, "Your name"); f.Placeholder != "Your name" {
+		t.Errorf("input: %+v", f)
+	}
+	ph.Set("Ihr Name")
+	tt.Frame()
+	if f := accessOf(t, tt, RoleTextField, "Ihr Name"); f.Placeholder != "Ihr Name" {
+		t.Errorf("input, the placeholder changed: %+v", f)
+	}
+	if f := accessOf(t, tt, RoleTextField, "Bio"); f.Placeholder != "Ihr Name…" {
+		t.Errorf("text area: %+v", f)
 	}
 }

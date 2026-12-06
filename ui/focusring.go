@@ -1,6 +1,9 @@
 package ui
 
-import "github.com/egoist/mygo/style"
+import (
+	sa "github.com/egoist/mygo/internal/styleattr"
+	"github.com/egoist/mygo/style"
+)
 
 // ringOpts is how an element's focus ring shows, where the element
 // changes it (FocusRing, FocusRingOffset, FocusRingColor).
@@ -72,20 +75,26 @@ func (el Element) FocusRingColor(c style.Color) Element {
 // shows it, the keyboard (or assistive technology) having moved it
 // there, as CSS's :focus-visible: a widget drawing its own focus ring
 // (FocusRing(false)) draws it then. The element paints again as it
-// changes.
+// changes, and it tracks it, as Focused does; s.FocusVisible
+// styles it.
 func (el Element) FocusVisible() bool {
 	id := el.node()
-	return id != 0 && el.c.e.focused == id && el.c.e.focusVisible
+	if id == 0 {
+		return false
+	}
+	el.c.e.readFocus(id)
+	return el.c.e.focused == id && el.c.e.focusVisible
 }
 
-// DimDisabled sets whether the element fades while Disabled disables it,
-// as the built-in widgets do by default through their Disabled style. A
-// widget that shows being disabled in a look of its own, as a card that
-// keeps the reason it is unavailable readable, turns it off and styles
-// itself with a Disabled style of its own, its opacity kept:
+// DimDisabled sets whether the element shows at half its opacity, with
+// what is inside it, while Disabled disables it, as it does by default;
+// an element disabled by one around it dims with that one. A widget that
+// shows being disabled in a look of its own, as a card that keeps the
+// reason it is unavailable readable, turns it off and styles itself with
+// a Disabled style of its own, its opacity kept:
 //
 //	ui.Button("Upgrade").Disabled(locked).DimDisabled(false).
-//		Style(ui.Style{Disabled: &ui.Style{TextColor: s.Palette.TextMuted}})
+//		Style(s.Disabled(s.TextColor(s.Palette.TextMuted)))
 func (el Element) DimDisabled(dim bool) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
@@ -99,10 +108,44 @@ func (el Element) DimDisabled(dim bool) Element {
 
 // undim returns the style r, which id resolved disabled, with the
 // opacity id has while enabled (DimDisabled(false)).
-func (e *engine) undim(id nodeID, r uint32, states uint8) uint32 {
+func (e *engine) undim(id nodeID, r uint32, states uint16) uint32 {
 	n := e.n(id)
 	s := *e.styles.get(r)
-	s.Opacity = e.styles.get(e.styles.resolve(n.style, states&^stateDisabled, e.styles.logical && e.rtlAt(id))).Opacity
+	s.Opacity = e.styles.get(e.styles.resolve(n.style, states&^uint16(stateDisabled), e.styles.logical && e.rtlAt(id))).Opacity
+	return e.styles.intern(s)
+}
+
+// dimsItself reports whether the theme's dimming of what is disabled
+// halves id's opacity (dimDisabled): id is disabled itself, and neither
+// its Disabled style's opacity, DimDisabled(false) nor its theme
+// (DisableAutoDimming) keep it.
+func (e *engine) dimsItself(id nodeID) bool {
+	n := e.n(id)
+	if n.flags&flagDisabled == 0 || n.states()&uint16(stateDisabled) == 0 {
+		return false
+	}
+	if x := e.ext[id]; x != nil && x.undimmed {
+		return false
+	}
+	d := e.styles.get(n.style).Disabled
+	return !(d != nil && d.has(sa.UOpacity)) && !e.themeOf(id).DisableAutoDimming
+}
+
+// dimDisabled returns the style r, which id resolved disabled itself, at
+// half its opacity, with what is inside it: the theme's look of what is
+// disabled. It is r when id's Disabled style sets an opacity of its own,
+// or its theme turns dimming off (DisableAutoDimming).
+func (e *engine) dimDisabled(id nodeID, r uint32) uint32 {
+	if !e.dimsItself(id) {
+		return r
+	}
+	s := *e.styles.get(r)
+	o, ok := s.Opacity.Value()
+	if !ok {
+		o = 1
+	}
+	s.Opacity = style.Frac(o * 0.5)
+	s.mark(sa.UOpacity)
 	return e.styles.intern(s)
 }
 
@@ -116,24 +159,39 @@ func (p *Painter) FocusRing(r Rect, radius float32) {
 	p.ringAround(p.id, r, [4]float32{radius, radius, radius, radius})
 }
 
+// ringWidth returns how wide focus rings are, in DIPs.
+func (e *engine) ringWidth() float32 {
+	if w := e.theme.FocusRingWidth; w > 0 {
+		return w
+	}
+	return 2
+}
+
+// ringOutset returns how far the outer edge of id's focus ring is
+// outside the edge it rings, in DIPs: negative for a ring inside it.
+func (e *engine) ringOutset(id nodeID) float32 {
+	off := e.theme.FocusRingOffset
+	if x := e.ext[id]; x != nil && x.ring != nil && x.ring.offsetSet {
+		off = x.ring.offset
+	}
+	return off + e.ringWidth()
+}
+
+// ringReach returns how far id's focus ring reaches past its box, in
+// DIPs, which bringing it into view leaves room for.
+func (e *engine) ringReach(id nodeID) float32 {
+	return max(e.ringOutset(id), 0)
+}
+
 // ringAround draws the focus ring of id around r, a part of it or its
 // box, with the radii of its corners in DIPs.
 func (p *Painter) ringAround(id nodeID, r Rect, radii [4]float32) {
 	t := p.e.theme
-	off, c := t.FocusRingOffset, t.Focus
-	if x := p.e.ext[id]; x != nil && x.ring != nil {
-		if x.ring.offsetSet {
-			off = x.ring.offset
-		}
-		if x.ring.color.IsSet() {
-			c = x.ring.color
-		}
+	c := t.Focus
+	if x := p.e.ext[id]; x != nil && x.ring != nil && x.ring.color.IsSet() {
+		c = x.ring.color
 	}
-	w := t.FocusRingWidth
-	if w <= 0 {
-		w = 2
-	}
-	d := off + w
+	w, d := p.e.ringWidth(), p.e.ringOutset(id)
 	o := Rect{r.X - d, r.Y - d, r.W + 2*d, r.H + 2*d}
 	if o.W <= 0 || o.H <= 0 {
 		return
@@ -144,4 +202,14 @@ func (p *Painter) ringAround(id nodeID, r Rect, radii [4]float32) {
 		}
 	}
 	p.fillRadii(o, p.pixelRadii(radii), style.Transparent, w, t.Resolve(c))
+}
+
+// partRing draws the focus ring of owner around r, the part of it that
+// draws it (a check box's box, a switch's track), while owner shows the
+// keyboard focus: owner turns its own ring off (FocusRing(false)), and
+// the part repaints as owner's FocusVisible changes.
+func (p *Painter) partRing(owner nodeID, r Rect, radius float32) {
+	if e := p.e; e.focused == owner && e.focusVisible {
+		p.ringAround(owner, r, [4]float32{radius, radius, radius, radius})
+	}
 }

@@ -8,8 +8,8 @@
 chosen := ui.NewSignal(0)
 
 ui.List(files, func(f File) int { return f.ID }, func(f File, r ui.ListRow) {
-	ui.Text(f.Name).Style(ui.Style{NoWrap: true, Grow: 1})
-	ui.Text(f.Size).Style(ui.Style{FontSize: 12, TextColor: s.Palette.TextMuted})
+	ui.Text(f.Name).Style(s.NoWrap(true), s.Grow(1))
+	ui.Text(f.Size).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 }).Select(chosen).RowLabel(func(f File) string { return f.Name }).
 	OnActivate(openFile).Label("Files")
 ```
@@ -24,18 +24,19 @@ ui.List(files, func(f File) int { return f.ID }, func(f File, r ui.ListRow) {
 
 ## 尺寸和布局
 
-列表会增长以填满父元素留下的空间（默认 `Grow: 1`），并垂直滚动。给它一个限制高度的父元素（或在 `Style` 中设置 `Height`），不要放在 `ScrollView` 中，那里它会展开到所有行，最多 4,096 行。
+列表会增长以填满父元素留下的空间（默认 `s.Grow(1)`），并垂直滚动。给它一个限制高度的父元素（或给它 `s.Height`），不要放在 `ScrollView` 中，那里它会展开到所有行，最多 4,096 行。
 
 - `RowHeight(h)` 让每行的高度固定为 `h` DIP，跳过测量，是数百万行列表最省的选择。
 - `EstimatedRowHeight(h)` 在测量到一些行之前，提示未测量的可变高度行的高度。
 - `Overscan(n)` 设置视图两端之外保留构建的行数（默认为 `2`）。
-- `RowStyle(st)` 把一个 `ui.Style` 合并到列表的默认行样式之上。在列表显示之前设置它；选中的行会在其上再合并选择样式。
+- `MadeWhileShown(fn)` 让 `fn` 返回 true 的项的行只在列表外的滚动容器和裁剪区域显示它们、或离显示部分不到一屏时才构建：用于在整页滚动的页面中、和行一样高的列表里构建代价高的行，如与文本一样高的富文本编辑器中的块。不在视图中时，这样的行保持上次构建时的高度（或已构建的同类行的高度）。
+- `RowStyle(attrs...)` 把属性合并到列表的默认行样式之上。在列表显示之前设置它；选中的行会在其上再合并选择样式。
 
 没有条目时要显示空状态，用 `ui.Show` 切换：
 
 ```go
 ui.Show(func() bool { return len(results.Get()) == 0 }, func() {
-	ui.Text("No results").Style(ui.Style{TextColor: s.Palette.TextMuted, Padding: s.Pad(12)})
+	ui.Text("No results").Style(s.TextColor(s.Palette.TextMuted), s.Padding(12))
 }, func() {
 	ui.List(results, func(r Result) int { return r.ID }, func(r Result, _ ui.ListRow) {
 		ui.Text(r.Title)
@@ -48,7 +49,7 @@ ui.Show(func() bool { return len(results.Get()) == 0 }, func() {
 列表是 Tab 的一站。
 
 - `Select(sel)` 允许通过单击，或在具有焦点时按 Up、Down、Home 和 End（macOS 以外还有 Page Up 和 Page Down，在 macOS 上它们只滚动）选择一行。`sel` 是保存所选键的 `*ui.Signal[K]`；设置一个没有条目对应的键，则不选择任何行。
-- `SelectMany(set)` 允许用户选择多行，按键存入 `*ui.Set[K]`（由 `ui.NewSet` 创建）。单击选择一行，Cmd 单击（Linux 和 Windows 上为 Ctrl 单击）切换一行，Shift 单击或 Shift 加方向键扩展选择，Cmd+A 选择全部。在 Linux 和 Windows 上，Ctrl 加方向键移动而不选择，Ctrl+Space 切换所在的行。同时设置了 `Select` 时，`sel` 保存锚点/前导键。
+- `SelectMany(set)` 允许用户选择多行，按键存入 `*ui.Set[K]`（由 `ui.NewSet` 创建）。单击选择一行，Cmd 单击（Linux 和 Windows 上为 Ctrl 单击）切换一行，Shift 单击或 Shift 加方向键扩展选择，Cmd+A 选择全部。在 Linux 和 Windows 上，Ctrl 加方向键移动而不选择，Ctrl+Space 切换所在的行。同时设置了 `Select` 时，`sel` 保存锚点/前导键。`list.ExtendTo(i)` 像 Shift 单击第 `i` 行那样，选择从 Shift 扩展起点到该行的所有行，供应用自己的按键使用。
 - `OnActivate(fn)` 在双击或对选中行按 Enter 时运行 `fn(item)`。
 - `RowLabel(fn)` 为辅助技术命名条目，并在列表具有焦点时启用键入选择。
 - `DragSelect()` 配合 `SelectMany`，让在行上拖动来选择它们：从按下的行到指针下的行，再加上开始时按住 Cmd（Linux 和 Windows 上为 Ctrl）的情况下已选中的行。拖动停在列表顶部或底部附近，或越过它们时，列表会滚动。`list.DragSelecting()` 报告是否正在拖动选择，以便把跟随选择的工作推迟到拖动结束。
@@ -61,7 +62,7 @@ files := ui.NewSignalFunc(initialFiles, nil)
 chosen := ui.NewSet[int]()
 
 ui.List(files, func(f File) int { return f.ID }, func(f File, _ ui.ListRow) {
-	ui.Text(f.Name).Style(ui.Style{NoWrap: true})
+	ui.Text(f.Name).Style(s.NoWrap(true))
 }).SelectMany(chosen).RowLabel(func(f File) string { return f.Name }).Label("Files")
 
 ui.Button(func() string { return fmt.Sprintf("Delete %d", chosen.Len()) }).
@@ -93,6 +94,7 @@ ui.Button(func() string { return fmt.Sprintf("Delete %d", chosen.Len()) }).
 
 - `list.AtEnd()` 报告列表在上一帧是否显示了末尾；读取它的绑定会跟随它。
 - `list.ScrollToEnd()` 滚动到末尾，设置了 `FollowEnd` 的列表随之再次跟随。
+- `list.HoldPlace()` 让列表在下一次布局中停在原处而不跟随末尾，比如最后一条消息中展开折叠内容时，让点击的那一行留在指针下；列表再次显示末尾后恢复跟随。
 
 ```go
 var list *ui.ListElement[Message, int]
@@ -128,10 +130,10 @@ ui.List(tasks, Task.Key, taskRow).
 
 ## 比列表更宽的行
 
-`RowWidth(w)` 让行至少有 `w` DIP 宽（一个数，或返回数的信号或函数），正如表格的列所需要的：行比列表宽时，列表也会横向滚动（横向滚动滚轮，或按住 Shift）；不比列表宽时，行会扩展到列表的宽度。行上方的表头通过 `ScrollWith(el)` 跟随行一起滚动：给它设置 `Overflow: s.Clip`，滚出去的部分就不会显示。`ScrollX()` 返回行横向滚动了多远。`ui.Table` 就是这样处理它的列的。
+`RowWidth(w)` 让行至少有 `w` DIP 宽（一个数，或返回数的信号或函数），正如表格的列所需要的：行比列表宽时，列表也会横向滚动（横向滚动滚轮，或按住 Shift）；不比列表宽时，行会扩展到列表的宽度。行上方的表头通过 `ScrollWith(el)` 跟随行一起滚动：给它设置 `s.Overflow(s.Clip)`，滚出去的部分就不会显示。`ScrollX()` 返回行横向滚动了多远。`ui.Table` 就是这样处理它的列的。
 
 ```go
-head := ui.Row().Style(ui.Style{Overflow: s.Clip}).Children(titles)
+head := ui.Row().Style(s.Overflow(s.Clip)).Children(titles)
 ui.List(files, File.Key, fileRow).RowWidth(columnsWidth).ScrollWith(head)
 ```
 
@@ -157,6 +159,14 @@ ui.List(chats, Chat.Key, chatRow).NearEnd(20).EndReached(func(last int) {
 ```go
 ui.List(files, File.Key, fileRow).Select(chosen).
 	SelectionColor(s.Palette.SurfacePressed)
+```
+
+没有焦点时，选中的行显示为灰色，这样两个列表中按键移动的那个会更醒目。`KeepAccent()` 让它们保持强调色，适用于按键由另一个控件接收的列表，例如启动器搜索框下的结果。
+
+`KeepFocus()` 更进一步：列表选择它的行，但从不获得焦点，例如组合框或命令面板输入框下的选项。按下一行会选中它，输入框仍可继续输入，按在行之间也一样；Tab 会跳过列表；列表和它的行对辅助技术都不可获得焦点。输入框用自己的按键通过列表的 `Select` 信号移动选择，并让辅助技术指向选中的行（`ActiveDescendant`）：
+
+```go
+ui.List(matches, Cmd.Key, cmdRow).Select(chosen).KeepFocus()
 ```
 
 ## 把行拖出

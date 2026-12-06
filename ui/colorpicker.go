@@ -91,14 +91,14 @@ var swatches = [...]struct {
 // colorLook is the look of color pickers and wells, made as the first of them is
 // (lazy).
 type colorLook struct {
-	colorPickerStyle Style
-	colorSquareStyle Style
-	colorSliderStyle Style
-	colorRowStyle    Style
-	colorChipStyle   Style
-	colorSwatchRow   Style
-	colorSwatchStyle Style
-	colorWellStyle   Style
+	colorPickerStyle style.Attr
+	colorSquareStyle style.Attr
+	colorSliderStyle style.Attr
+	colorRowStyle    style.Attr
+	colorChipStyle   style.Attr
+	colorSwatchRow   style.Attr
+	colorSwatchStyle style.Attr
+	colorWellStyle   style.Attr
 }
 
 var colorLookOf lazy[colorLook]
@@ -106,21 +106,19 @@ var colorLookOf lazy[colorLook]
 func colorLooks() *colorLook {
 	return colorLookOf.get(func() colorLook {
 		return colorLook{
-			colorPickerStyle: Style{Gap: 10, Width: 240, NoShrink: true},
-			colorSquareStyle: Style{Height: 160, Radius: 6, Cursor: style.CursorCrosshair},
-			colorSliderStyle: Style{Height: 16, Padding: style.Pad(0, 6)},
-			colorRowStyle:    Style{Direction: style.Horizontal, Align: style.Center, Gap: 8},
-			colorChipStyle:   Style{Width: 28, Height: 28, Radius: 6, BorderWidth: 1, BorderColor: style.Palette.Border, Overflow: style.Clip, NoShrink: true},
-			colorSwatchRow:   Style{Direction: style.Horizontal, Gap: 6},
-			colorSwatchStyle: Style{Grow: 1, Height: 20, Radius: 6,
-				Checked: &Style{BorderWidth: 2, BorderColor: style.Palette.Text},
-			},
-			colorWellStyle: Style{
-				Padding: style.Pad(4), Radius: 6, Background: style.Palette.Surface, BorderWidth: 1, BorderColor: style.Palette.Border,
-				NoShrink: true, AlignSelf: style.Start,
-				Hover:    &Style{Background: style.Palette.SurfaceHover},
-				Disabled: &Style{Opacity: style.Frac(0.45)},
-			},
+			colorPickerStyle: style.Of(style.Gap(10), style.Width(240), style.NoShrink(true)),
+			colorSquareStyle: style.Of(style.Height(160), style.Radius(6), style.Cursor(style.CursorCrosshair)),
+			colorSliderStyle: style.Of(style.Height(16), style.Padding(0, 6)),
+			colorRowStyle:    style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8)),
+			colorChipStyle:   style.Of(style.Width(28), style.Height(28), style.Radius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Overflow(style.Clip), style.NoShrink(true)),
+			colorSwatchRow:   style.Of(style.Direction(style.Horizontal), style.Gap(6)),
+			colorSwatchStyle: style.Of(style.Grow(1), style.Height(20), style.Radius(6),
+				style.Checked(style.BorderWidth(2), style.BorderColor(style.Palette.Text))),
+			colorWellStyle: style.Of(
+				style.Padding(4), style.Radius(6), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+				style.NoShrink(true), style.AlignSelf(style.Start),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+			),
 		}
 	})
 }
@@ -151,16 +149,24 @@ func ColorPicker(color *Signal[style.Color]) Element {
 			hsv.Set(toHSVA(v))
 		}
 	})
+	panel := c.add(kindBox).baseStyle(colorLooks().colorPickerStyle).Role(RoleGroup)
 	choose := func(x hsva) {
 		x = x.clamp()
 		hsv.Set(x)
+		was := set
 		set = x.color()
 		color.Set(set)
+		if set != was {
+			e.userChanged(panel.id)
+		}
 	}
-	panel := c.add(kindBox).baseStyle(colorLooks().colorPickerStyle).Role(RoleGroup)
 	panel.Children(func() {
-		// The square of saturation and brightness.
-		sq := c.add(kindBox).baseStyle(colorLooks().colorSquareStyle).Focusable().Role(RoleSlider)
+		// The square of saturation and brightness, left to right in any
+		// direction, as its colors are: Right and assistive technology's
+		// increment raise the saturation it reads out.
+		sq := c.add(kindBox).baseStyle(colorLooks().colorSquareStyle).Focusable().Role(RoleSlider).Direction(LeftToRight).control()
+		// Its keys move the saturation it reads out, 0 to 100, by 1.
+		sq.Step(1)
 		sq.Label(func() string { return f.texts().Saturation() })
 		sqID := sq.id
 		sq.OnPointer(func(ev PointerEvent) {
@@ -250,7 +256,7 @@ func ColorPicker(color *Signal[style.Color]) Element {
 			Effect(func() { color.Get(); chip.Repaint() })
 			text := NewSignal(hexOf(color.Peek()))
 			in := TextInput(text)
-			in.Label(func() string { return f.texts().Hex() }).Style(Style{Grow: 1})
+			in.Label(func() string { return f.texts().Hex() }).Style(style.Grow(1))
 			Watch(text.Get, func(s, _ string) {
 				if v, err := style.ParseHex(s); err == nil && v != color.Peek() {
 					typed = v
@@ -283,7 +289,7 @@ func ColorPicker(color *Signal[style.Color]) Element {
 						_, locale := f.get()
 						return f.formatted(fmtKey{locale, fmtColorName, int64(i)}, func() string { return f.texts().ColorName(sw.name) })
 					}
-					c.add(kindBox).baseStyle(colorLooks().colorSwatchStyle).Style(Style{Background: v}).
+					c.add(kindBox).baseStyle(colorLooks().colorSwatchStyle).Style(style.Background(v)).
 						Focusable().Role(RoleButton).Label(name).Tooltip(name).
 						Checked(func() bool { return chosen.Is(v) }).
 						OnClick(func() { choose(toHSVA(v)) })
@@ -299,7 +305,7 @@ func ColorPicker(color *Signal[style.Color]) Element {
 // track draws.
 func channelSlider(c *Context, name string, top float64, get func() float64, set func(float64), track func(p *Painter, r Rect)) Element {
 	e := c.e
-	el := c.add(kindBox).baseStyle(colorLooks().colorSliderStyle).Focusable().Role(RoleSlider).Label(name)
+	el := c.add(kindBox).baseStyle(colorLooks().colorSliderStyle).Focusable().Role(RoleSlider).control().Label(name).Step(top / 100)
 	id := el.id
 	const knob = 12
 	el.OnPointer(func(ev PointerEvent) {
@@ -391,15 +397,15 @@ func ColorWell(color *Signal[style.Color]) Element {
 		return false
 	})
 	b.Children(func() {
-		chip := Box().Style(Style{Width: 36, Height: 20, Radius: 4, Overflow: style.Clip, NoShrink: true}).Draw(func(p *Painter, r Rect) {
+		chip := Box().Style(style.Width(36), style.Height(20), style.Radius(4), style.Overflow(style.Clip), style.NoShrink(true)).Draw(func(p *Painter, r Rect) {
 			checkers(p, r, 5)
 			p.Fill(r, color.Peek(), 0)
 		})
 		Effect(func() { color.Get(); chip.Repaint() })
 	})
 	Popover(b, open, func(panel Element) {
-		panel.Style(Style{Padding: style.Pad(12)})
-		ColorPicker(color)
+		panel.Style(style.Padding(12))
+		ColorPicker(color).OnChange(func() { e.userChanged(id) })
 	})
 	return b
 }

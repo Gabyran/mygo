@@ -42,7 +42,7 @@ func clickText(t *testing.T, tt *ui.Tester, whole, s string) {
 	var x float32
 	ui.NewTester(func() {
 		c := ui.Current()
-		x = c.ShapeText(whole[:i], ui.Style{}, 0).Width + c.ShapeText(s, ui.Style{}, 0).Width/2
+		x = c.ShapeText(whole[:i], style.Attr{}, 0).Width + c.ShapeText(s, style.Attr{}, 0).Width/2
 	}, 10, 10)
 	tt.ClickAt(ui.Point{X: r.X + x, Y: r.Y + r.H/2})
 	tt.Frame()
@@ -171,7 +171,7 @@ func TestStreamChangesTheLastBlock(t *testing.T) {
 	text := ui.NewSignal(b.String())
 	o := &Options{Reveal: &Reveal{Unit: AtOnce}}
 	tt := ui.NewTester(func() {
-		ui.Column().Style(ui.Style{Width: style.Fill, Height: style.Fill, Overflow: style.Scroll}).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Scroll)).Children(func() {
 			Stream(text, false, o)
 		})
 	}, 600, 4000)
@@ -373,13 +373,13 @@ func TestThemeLinkSpans(t *testing.T) {
 	if link == nil || linkCode == nil || code == nil {
 		t.Fatalf("link or code span missing in %+v", spans)
 	}
-	if link.Style.FontWeight != th.LinkWeight || link.Link != "https://example.com" || link.Style.TextColor != th.Link {
+	if style.Resolve(link.Style).FontWeight() != th.LinkWeight || link.Link != "https://example.com" || style.Resolve(link.Style).TextColor() != th.Link {
 		t.Errorf("link text shows %+v", *link)
 	}
-	if linkCode.Style.Font != th.CodeFont || linkCode.Style.Background != th.CodeBackground || linkCode.Style.FontWeight != th.LinkWeight {
+	if style.Resolve(linkCode.Style).Font() != th.CodeFont || style.Resolve(linkCode.Style).Background() != th.CodeBackground || style.Resolve(linkCode.Style).FontWeight() != th.LinkWeight {
 		t.Errorf("code in a link shows %+v, want the code face and wash at %d", linkCode.Style, th.LinkWeight)
 	}
-	if code.Style.Font != th.CodeFont || code.Style.Background != th.CodeBackground || code.Style.FontWeight == th.LinkWeight || code.Link != "" {
+	if style.Resolve(code.Style).Font() != th.CodeFont || style.Resolve(code.Style).Background() != th.CodeBackground || style.Resolve(code.Style).FontWeight() == th.LinkWeight || code.Link != "" {
 		t.Errorf("code outside a link shows %+v, want the code face and wash at its own weight", code.Style)
 	}
 }
@@ -400,10 +400,10 @@ func TestInlineCodeFollowsSurroundingSize(t *testing.T) {
 			continue
 		}
 		found++
-		if sp.Style.FontSize != want || sp.Style.Font != th.CodeFont || sp.Style.Background != th.CodeBackground {
+		if style.Resolve(sp.Style).FontSize() != want || style.Resolve(sp.Style).Font() != th.CodeFont || style.Resolve(sp.Style).Background() != th.CodeBackground {
 			t.Errorf("%q: %+v, want size %v", sp.Text, sp.Style, want)
 		}
-		if sp.Text == "安全设备统计.xlsx" && sp.Style.FontWeight != th.StrongWeight {
+		if sp.Text == "安全设备统计.xlsx" && style.Resolve(sp.Style).FontWeight() != th.StrongWeight {
 			t.Error("bold code lost weight")
 		}
 	}
@@ -781,12 +781,12 @@ func TestLinkColor(t *testing.T) {
 	for _, sp := range spans {
 		switch sp.Text {
 		case "claim":
-			if sp.Style.TextColor != gray {
-				t.Errorf("the citation is %v", sp.Style.TextColor)
+			if style.Resolve(sp.Style).TextColor() != gray {
+				t.Errorf("the citation is %v", style.Resolve(sp.Style).TextColor())
 			}
 		case "a link":
-			if sp.Style.TextColor != style.Palette.Accent {
-				t.Errorf("the link is %v", sp.Style.TextColor)
+			if style.Resolve(sp.Style).TextColor() != style.Palette.Accent {
+				t.Errorf("the link is %v", style.Resolve(sp.Style).TextColor())
 			}
 		}
 	}
@@ -832,11 +832,9 @@ func TestImages(t *testing.T) {
 	close(release)
 	wait.Until(t, "the image to load", func() bool {
 		tt.Frame()
-		return !tt.HasText("a cat")
+		_, ok := accessNamed(tt, ui.RoleImage, "a cat")
+		return ok
 	})
-	if _, ok := accessNamed(tt, ui.RoleImage, "a cat"); !ok {
-		t.Error("no image named a cat")
-	}
 	// Loaded already, it shows as the view is made: writing no signal
 	// there, and reading none untracked.
 	tt2 := ui.NewTester(func() { View("![a cat](cat.png)\n", o) }, 400, 200)
@@ -860,9 +858,13 @@ func TestImagesKeepTheirAspectRatio(t *testing.T) {
 		return small, nil
 	}}
 	tt := ui.NewTester(func() { View("![wide](wide.png)\n\n![small](small.png)\n", o) }, 300, 600)
+	// Each shows its alt text until its picture loads, on another
+	// goroutine: wait for both pictures, the small one at its size.
 	wait.Until(t, "the images to load", func() bool {
 		tt.Frame()
-		return !tt.HasText("wide") && !tt.HasText("small")
+		w, wok := accessNamed(tt, ui.RoleImage, "wide")
+		s, sok := accessNamed(tt, ui.RoleImage, "small")
+		return wok && sok && w.Bounds.W > 100 && s.Bounds.W == 40
 	})
 	w, ok := accessNamed(tt, ui.RoleImage, "wide")
 	if !ok || w.Bounds.W > 300 || w.Bounds.W < 200 || math.Abs(float64(w.Bounds.H-w.Bounds.W/2)) > 0.5 {

@@ -84,7 +84,7 @@ timestamp or actions after the fade finishes:
 ```go
 md := markdown.Stream(msg.Text, msg.Done, &opts)
 ui.Show(func() bool { return msg.Done.Get() && md.Revealed().Get() }, func() {
-	ui.Text(msg.Time).Style(ui.Style{TextColor: s.Palette.TextMuted})
+	ui.Text(msg.Time).Style(s.TextColor(s.Palette.TextMuted))
 })
 ```
 
@@ -143,6 +143,10 @@ opts.OnLink = func(url string) { openLink(url) }
   links by returning `(dest, true)`.
 - `markdown.Slug(text)` returns GitHub's heading anchor slug for a heading's
   text.
+
+The view follows what `LinkColor`, `Resolve`, and `CodeLink` answer: when a
+signal they read changes, as the set of pages a reader has visited, the
+paragraphs whose links they color or make otherwise are made anew.
 
 A link shows a tooltip while the pointer rests on it, or as the keyboard's
 focus comes to it: its title, or its address where its text is not the
@@ -301,8 +305,8 @@ opts.Code = map[string]func(*markdown.CodeBlockView){
 	},
 }
 opts.CodeBlock = func(b *markdown.CodeBlockView) {
-	ui.Column().Style(ui.Style{Gap: 4}).Children(func() {
-		ui.Text(b.Language).Style(ui.Style{FontWeight: s.Bold})
+	ui.Column().Style(s.Gap(4)).Children(func() {
+		ui.Text(b.Language).Style(s.FontWeight(s.Bold))
 		b.Body()       // highlighted, selectable code
 		b.CopyButton() // copy button
 	})

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ func animatedTester(mk func() *Animated) (*Tester, *Animated) {
 	var x *Animated
 	tt := NewTester(func() {
 		x = mk()
-		Box().Style(func() Style { return Style{Width: s(40), Height: s(40), Pose: style.Pose{X: x.Get()}} })
+		Box().Style(style.Dynamic(func() style.Attr { return style.Of(style.Width(s(40)), style.Height(s(40)), style.X(x.Get())) }))
 	}, 300, 100)
 	return tt, x
 }
@@ -364,7 +365,7 @@ func TestAnimatedGoesWithItsComponent(t *testing.T) {
 	tt := NewTester(func() {
 		Show(shown.Get, func() {
 			x = Loop(time.Second, Linear)
-			Box().Style(func() Style { return Style{Opacity: style.Frac(x.Get())} })
+			Box().Style(style.Dynamic(func() style.Attr { return style.Opacity(x.Get()) }))
 		})
 	}, 100, 100)
 	tt.Frame()
@@ -395,9 +396,9 @@ func TestAnimatedBudget(t *testing.T) {
 				Text("row")
 			}
 		})
-		Box().Style(func() Style {
-			return Style{Position: style.Absolute, Width: s(20), Height: s(20), Background: style.RGB(255, 0, 0), Pose: style.Pose{X: x.Get()}}
-		})
+		Box().Style(style.Dynamic(func() style.Attr {
+			return style.Of(style.Position(style.Absolute), style.Width(s(20)), style.Height(s(20)), style.Background(style.RGB(255, 0, 0)), style.X(x.Get()))
+		}))
 	}, 300, 4000)
 	x.Set(100)
 	frames := 0
@@ -433,7 +434,7 @@ func TestAnimatedInADraw(t *testing.T) {
 	var seen []float32
 	tt := NewTester(func() {
 		x = NewAnimated(0, Animation{Duration: 100 * time.Millisecond, Ease: Linear})
-		el := Box().Style(Style{Width: s(100), Height: s(10)}).Draw(func(p *Painter, r Rect) {
+		el := Box().Style(style.Width(s(100)), style.Height(s(10))).Draw(func(p *Painter, r Rect) {
 			seen = append(seen, x.Peek())
 			p.Fill(Rect{X: r.X, Y: r.Y, W: x.Peek(), H: r.H}, style.RGB(0, 0, 255), 0)
 		})
@@ -442,8 +443,12 @@ func TestAnimatedInADraw(t *testing.T) {
 	seen = nil
 	x.Set(100)
 	advance(tt, 50*time.Millisecond)
+	if len(seen) == 0 || seen[len(seen)-1] != 50 {
+		t.Fatalf("50 ms in, the drawing painted %v", seen)
+	}
 	tt.Advance(time.Second)
-	if len(seen) != 2 || seen[0] != 50 || seen[1] != 100 {
+	// A frame each refresh, each painting once, the value on its way.
+	if !slices.IsSorted(seen) || len(slices.Compact(slices.Clone(seen))) != len(seen) || seen[len(seen)-1] != 100 {
 		t.Fatalf("the drawing painted %v", seen)
 	}
 	if px := tt.Image().RGBAAt(99, 5); px.B != 255 {

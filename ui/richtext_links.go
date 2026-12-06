@@ -28,7 +28,13 @@ func (tn *textNode) isLink(k int) bool {
 		return false
 	}
 	x := tn.e.ext[tn.runs[k]]
-	return x != nil && x.onClick != nil
+	return x != nil && x.onClick != nil && !tn.runDisabled(k)
+}
+
+// runDisabled reports whether run k, or a group around it in the text,
+// is disabled: it takes no click, and no focus.
+func (tn *textNode) runDisabled(k int) bool {
+	return tn.e.disabledIn(tn.runs[k], tn.id)
 }
 
 // active reports whether the pointer interacts with run k: a link, or a
@@ -74,6 +80,21 @@ func (tn *textNode) takeLinks() {
 	}
 	x.accessIn = tn.accessLinks
 	spanLinkAction = linkAction
+	// Beside its links, a text that selects nothing takes no press: it
+	// goes to what holds the text, as a row the text names a link in.
+	if in := e.inputOf(tn.id); in.hit == nil {
+		in.hit = tn.takes
+	}
+}
+
+// takes reports whether the text takes the pointer at (x, y), in the window,
+// in its box r: over a link or a run with a tooltip, or anywhere when it
+// selects.
+func (tn *textNode) takes(x, y float32, r Rect) bool {
+	if tn.selectable || !tn.unselectable && tn.e.selScopeAround(tn.id) != nil {
+		return true
+	}
+	return tn.linkAt(x-r.X, y-r.Y) >= 0
 }
 
 // focusLink puts the keyboard's focus on link k of the text.
@@ -83,6 +104,9 @@ func (tn *textNode) focusLink(k int) {
 		tn.e.mark(tn.id, dirtyPaint|dirtyAccess)
 		if tn.tips && tn.e.tips != nil {
 			tn.e.tips.update()
+		}
+		if tn.e.cards != nil {
+			tn.e.cards.moved()
 		}
 	}
 }
@@ -127,7 +151,7 @@ func (tn *textNode) ownRing() bool { return tn.links }
 // they take, while the keyboard gave it.
 func (tn *textNode) paintRing(p *Painter, x, y float32) {
 	e := tn.e
-	if !tn.links || e.focused != tn.id || !e.focusVisible || tn.fl < 0 || tn.fl >= len(tn.spans) {
+	if !tn.links || e.focused != tn.id || !e.focusVisible || tn.fl < 0 || tn.fl >= len(tn.spans) || tn.skips(tn.fl) {
 		return
 	}
 	l, _, _ := tn.layout()
@@ -157,7 +181,7 @@ func (tn *textNode) accessLinks(t *platform.AccessTree, parent int) {
 			start = end
 			continue
 		}
-		b := linkBox(lay, box, l, top, start, end, false)
+		b := tn.shownLinkBox(k, linkBox(lay, box, l, top, start, end, false))
 		id := linkNodeID | uint64(k)<<32 | uint64(tn.id)
 		label, value := sp.Text, ""
 		if x := e.ext[tn.runs[k]]; x != nil {
@@ -203,6 +227,16 @@ func linkAction(e *engine, ev platform.SurfaceEvent) {
 		tn.focusLink(k)
 		e.handle(func() { tn.open(k) })
 	}
+}
+
+// shownLinkBox returns b, the box of run k's words where the layout put
+// them, where the poses of the run and of the text show it.
+func (tn *textNode) shownLinkBox(k int, b Rect) Rect {
+	id := tn.id
+	if k < len(tn.runs) && tn.runs[k] != 0 {
+		id = tn.runs[k] // its own pose, and those around it
+	}
+	return tn.e.posedRect(id, b)
 }
 
 // linkBox returns the box of the runes from start to end of lay, in the

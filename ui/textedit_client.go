@@ -136,15 +136,14 @@ func (ed *textEdit) ReplaceText(r *TextInputRange, s string) {
 		// The input method ended the composition before its commit
 		// delivered the text, as GTK's fcitx module does: the
 		// composition's step of the history takes it.
-		a, b := ed.sel()
-		ed.edit(a, b, s, editComposing)
+		ed.editSelection(s, editComposing)
 	case r == nil:
 		a, b := ed.sel()
 		k := editOther
 		if a == b && utf8.RuneCountInString(s) == 1 {
 			k = editTyping
 		}
-		ed.edit(a, b, s, k)
+		ed.editSelection(s, k)
 	default:
 		wanted := platform.NormalizeTextRange(*r)
 		tx := ed.tx
@@ -187,7 +186,9 @@ func (ed *textEdit) SetMarkedText(r *TextInputRange, s string, selected TextInpu
 			// makes: given up, it leaves none.
 			ed.tx, ed.txStep = true, false
 		}
-		if a != z {
+		if a != z && r == nil {
+			ed.editSelection("", editComposing)
+		} else if a != z {
 			ed.edit(a, z, "", editComposing)
 		} else {
 			ed.caret, ed.anchor = a, a
@@ -255,8 +256,20 @@ func (ed *textEdit) BoundsForRange(r TextInputRange) (Rect, TextInputRange, bool
 	r = platform.NormalizeTextRange(r)
 	ed.relayout()
 	v := min(ed.virtualRune(r.Start), ed.virtualLen())
-	k, l, local := ed.local(v)
 	el, et, _, _ := ed.e.style(ed.id).edges()
+	if ed.code != nil {
+		// The box the rune shows in, or its left for none.
+		b := ed.code.box(v)
+		b.X, b.Y = b.X+el, b.Y+et
+		actual := TextInputRange{Start: ed.virtualUnits(v), End: ed.virtualUnits(v)}
+		if r.End > r.Start && v < ed.virtualLen() {
+			actual.End = ed.virtualUnits(v + 1)
+		} else {
+			b.W = 1
+		}
+		return b, actual, true
+	}
+	k, l, local := ed.local(v)
 	ox, oy := el-ed.scrollX, et+ed.paraTop(k)-ed.scrollY
 	x, y, h := l.Caret(local)
 	if h == 0 {
@@ -284,6 +297,9 @@ func (ed *textEdit) IndexForPoint(p Point) (int, bool) {
 	ed.relayout()
 	el, et, _, _ := ed.e.style(ed.id).edges()
 	x, y := p.X-el+ed.scrollX, p.Y-et+ed.scrollY
+	if ed.code != nil {
+		return ed.virtualUnits(min(ed.code.index(x), ed.virtualLen())), true
+	}
 	if !ed.multi {
 		y = 1
 	}

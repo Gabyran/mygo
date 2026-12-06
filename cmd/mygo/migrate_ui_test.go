@@ -27,13 +27,28 @@ func view(c *ui.Context) {
 func quit() {}
 `
 	path := filepath.Join(dir, "main.go")
-	if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "node_modules", "x"), 0o755); err != nil {
+	// The filesystem's own mode: some can't keep every Unix bit asked for.
+	before, err := os.Stat(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "node_modules", "x", "x.go"), []byte(old), 0o644); err != nil {
+	// Not the app's: dependencies, a hidden directory (a worktree an agent
+	// keeps in .claude) and another module. Invalid Go in them is not read.
+	for _, sub := range []string{"node_modules/x", ".claude/worktrees/x", "tools/gen"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sub, "x.go"), []byte(old), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sub, "invalid.go"), []byte("invalid Go"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tools", "gen", "go.mod"), []byte("module gen\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -44,8 +59,10 @@ func quit() {}
 	if !strings.Contains(out.String(), "would migrate "+path) || !strings.Contains(out.String(), "run again with -write") {
 		t.Fatalf("dry run said:\n%s", out.String())
 	}
-	if strings.Contains(out.String(), "node_modules") {
-		t.Fatalf("migrated node_modules:\n%s", out.String())
+	for _, sub := range []string{"node_modules", ".claude", "gen"} {
+		if strings.Contains(out.String(), sub) {
+			t.Fatalf("migrated %s:\n%s", sub, out.String())
+		}
 	}
 	if got, _ := os.ReadFile(path); string(got) != old {
 		t.Fatalf("the dry run wrote:\n%s", got)
@@ -59,9 +76,14 @@ func quit() {}
 		t.Fatalf("-write said:\n%s", out.String())
 	}
 	got, _ := os.ReadFile(path)
+	if info, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if info.Mode().Perm() != before.Mode().Perm() {
+		t.Errorf("-write changed the file's mode: %03o to %03o", before.Mode().Perm(), info.Mode().Perm())
+	}
 	for _, want := range []string{
 		"func view() {",
-		"ui.Column().Style(ui.Style{Padding: s.Pad(16), Gap: 8}).Children(func() {",
+		"ui.Column().Style(s.Padding(16), s.Gap(8)).Children(func() {",
 		`ui.Button("Quit").OnClick(func() {`,
 		`"github.com/egoist/mygo/style"`,
 	} {

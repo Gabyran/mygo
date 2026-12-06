@@ -21,7 +21,7 @@ var app = &model{
 	items: ui.NewSignalFunc([]string(nil), nil),
 }
 
-var dot = ui.Style{Width: s.Px(8), Height: s.Px(8)}
+var dot = s.Of(s.Width(8), s.Height(8))
 
 // view is given to ui.View: its body runs once.
 func view() {
@@ -38,7 +38,7 @@ func view() {
 	ui.RichText(func() {
 		ui.Text("Hello, ")
 		ui.Text(app.name.Get()) // want `app.name.Get\(\) reads a signal in a view's body`
-		ui.Text(app.name).Style(ui.Style{FontWeight: s.Bold})
+		ui.Text(app.name).Style(s.FontWeight(s.Bold))
 	})
 	n := app.count.Peek()
 	m := ui.Untrack(func() int { return app.count.Get() })
@@ -56,15 +56,25 @@ func view() {
 		}
 	})
 	ui.Effect(func() { println(app.count.Get()) })
-	ui.Box().Style(func() ui.Style {
+	ui.Box().Style(s.Dynamic(func() s.Attr {
 		if app.count.Get() > 0 {
 			return dot
 		}
-		return ui.Style{}
-	})
+		return s.Attr{}
+	}))
 	header(app.name)
+	x := ui.NewAnimated(0, ui.Animation{})
 	ui.Box().Draw(func(p *ui.Painter, r ui.Rect) {
 		_ = app.count.Get() // want `app.count.Get\(\) reads a signal in a Draw function`
+		_ = ui.Untrack(func() int { return app.count.Get() })
+		_ = ui.Untrack(func() bool { return x.Settled() })
+		_ = ui.Untrack(x.Settled)
+		if ui.Untrack(x.Settled) {
+			p.Fill(r, s.RGB(0, 0, 0), 0)
+		}
+		if ui.Untrack(func() bool { return settled(x) }) {
+			p.Fill(r, s.RGB(0, 0, 0), 0)
+		}
 		_ = app.count.Peek()
 	})
 	sel := ui.NewSelector(app.count)
@@ -117,3 +127,6 @@ func main() {
 		ui.Button("Add").OnClick(add)
 	})
 }
+
+// settled reads an animated value, called inside Untrack in a Draw.
+func settled(x *ui.Animated) bool { return x.Settled() }

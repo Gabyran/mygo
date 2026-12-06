@@ -14,11 +14,13 @@ ui.Field("Birthday", func() {
 在它旁边放一个[时间输入](time-input.md)，两者编辑同一个 `time.Time`：
 
 ```go
-ui.Row().Style(ui.Style{Direction: s.Horizontal, Gap: 8}).Children(func() {
+ui.Row().Style(s.Direction(s.Horizontal), s.Gap(8)).Children(func() {
 	ui.DateInput(meeting).Label("Date")
 	ui.TimeInput(meeting).Label("Time")
 })
 ```
+
+要选择从某一天到另一天的日期范围，请使用[日期范围输入](date-range.md#在字段中)。
 
 ## 辅助功能
 

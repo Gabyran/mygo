@@ -130,27 +130,21 @@ func actionsNotes() []actionsNote {
 }
 
 var (
-	notesBox = ui.Style{Width: 320, BorderWidth: 1, BorderColor: s.Palette.Border, Radius: 8, Padding: s.Pad(4)}
-	noteRow  = ui.Style{Direction: s.Horizontal, Height: 32, Padding: s.Pad(0, 10), Gap: 8, Radius: 6, Align: s.Center,
-		Hover: &ui.Style{Background: s.Palette.SurfaceHover}}
-	noteName   = ui.Style{Grow: 1, NoWrap: true}
-	noteFolder = ui.Style{NoWrap: true, FontSize: 12, TextColor: s.Palette.TextMuted}
+	notesBox = s.Of(s.Width(320), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8), s.Padding(4))
+	noteRow  = s.Of(s.Direction(s.Horizontal), s.Height(32), s.Padding(0, 10), s.Gap(8), s.Radius(6), s.Align(s.Center),
+		s.Hover(s.Background(s.Palette.SurfaceHover)))
+	noteName   = s.Of(s.Grow(1), s.NoWrap(true))
+	noteFolder = s.Of(s.NoWrap(true), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 )
 
 func init() {
 	folders := []string{"Personal", "Work", "Archive"}
 	demo("context-menu", func() {
-		// A note changed is another item under its name: its row shows it
-		// anew.
-		notes := ui.NewSignalFunc(actionsNotes(), nil)
+		// The notes are a store: a note's row is kept as the note changes,
+		// and only what shows the part that changed is updated.
+		notes := ui.NewStore(actionsNotes())
 		last := ui.NewSignal("Right-click a note for its menu")
-		change := func(name string, fn func(n *actionsNote)) {
-			ns := slices.Clone(notes.Peek())
-			if i := slices.IndexFunc(ns, func(n actionsNote) bool { return n.name == name }); i >= 0 {
-				fn(&ns[i])
-			}
-			notes.Set(ns)
-		}
+		keyOf := func(n actionsNote) string { return n.name }
 		ui.Show(func() bool { return len(notes.Get()) == 0 }, func() {
 			ui.Button("Restore the notes").OnClick(func() {
 				notes.Set(actionsNotes())
@@ -158,40 +152,44 @@ func init() {
 			})
 		}, func() {
 			ui.Column().Style(notesBox).Children(func() {
-				ui.For(notes, func(n actionsNote) string { return n.name }, func(note actionsNote) {
-					ui.Row().Style(noteRow).Label(note.name).ContextMenu(func(m *ui.Menu) {
-						m.Item("Rename").Shortcut(0, ui.KeyF2).OnClick(func() { last.Set("Chose Rename for " + note.name) })
-						m.Item("Pinned").Checked(note.pinned).OnClick(func() {
-							change(note.name, func(n *actionsNote) { n.pinned = !n.pinned })
-							if note.pinned {
-								last.Set("Unpinned " + note.name)
+				ui.ForStore(notes, keyOf, func(note *ui.Store[actionsNote]) {
+					name := note.Peek().name // the key: it stays
+					ui.Row().Style(noteRow).Label(name).ContextMenu(func(m *ui.Menu) {
+						now := note.Peek() // the menu is built as it opens
+						m.Item("Rename").Shortcut(0, ui.KeyF2).OnClick(func() { last.Set("Chose Rename for " + name) })
+						m.Item("Pinned").Checked(now.pinned).OnClick(func() {
+							note.Update(func(n *actionsNote) { n.pinned = !n.pinned })
+							if now.pinned {
+								last.Set("Unpinned " + name)
 							} else {
-								last.Set("Pinned " + note.name)
+								last.Set("Pinned " + name)
 							}
 						})
 						m.Submenu("Move to", func(m *ui.Menu) {
 							for _, f := range folders {
-								m.Item(f).Checked(f == note.folder).OnClick(func() {
-									change(note.name, func(n *actionsNote) { n.folder = f })
-									last.Set("Moved " + note.name + " to " + f)
+								m.Item(f).Checked(f == now.folder).OnClick(func() {
+									note.Update(func(n *actionsNote) { n.folder = f })
+									last.Set("Moved " + name + " to " + f)
 								})
 							}
 						})
 						m.Separator()
-						m.Item("Delete").Disabled(note.locked).OnClick(func() {
-							notes.Set(slices.DeleteFunc(slices.Clone(notes.Peek()), func(n actionsNote) bool { return n.name == note.name }))
-							last.Set("Deleted " + note.name)
+						m.Item("Delete").Disabled(now.locked).OnClick(func() {
+							notes.Update(func(ns *[]actionsNote) {
+								*ns = slices.DeleteFunc(*ns, func(n actionsNote) bool { return n.name == name })
+							})
+							last.Set("Deleted " + name)
 						})
 					}).Children(func() {
 						ui.Icon(iconFile)
-						ui.Text(note.name).Style(noteName)
-						if note.locked {
+						ui.Text(name).Style(noteName)
+						ui.Show(note.Select(func(n *actionsNote) bool { return n.locked }), func() {
 							ui.Icon(actionsIconLock).Style(muted)
-						}
-						if note.pinned {
-							ui.Icon(actionsIconPin).Style(ui.Style{TextColor: s.Palette.Accent})
-						}
-						ui.Text(note.folder).Style(noteFolder)
+						})
+						ui.Show(note.Select(func(n *actionsNote) bool { return n.pinned }), func() {
+							ui.Icon(actionsIconPin).Style(s.TextColor(s.Palette.Accent))
+						})
+						ui.Text(note.Select(func(n *actionsNote) string { return n.folder })).Style(noteFolder)
 					})
 				})
 			})
@@ -211,7 +209,7 @@ var actionsIconUnderline = icon(`<path d="M6 4v6a6 6 0 0 0 12 0V4M4 20h16"/>`)
 func init() {
 	demo("toggle", func() {
 		inspector, bold, italic, underline := ui.NewSignal(false), ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(false)
-		ui.Row().Style(row.With(ui.Style{Gap: 12})).Children(func() {
+		ui.Row().Style(row, s.Gap(12)).Children(func() {
 			ui.Toggle(inspector, "Inspector")
 			ui.ToggleGroup(func() {
 				for _, t := range []struct {
@@ -223,19 +221,19 @@ func init() {
 				}
 			}).Label("Style")
 		})
-		ui.Text("The quick brown fox").Style(func() ui.Style {
-			st := ui.Style{FontSize: 18}
+		ui.Text("The quick brown fox").Style(s.Dynamic(func() s.Attr {
+			st := s.FontSize(18)
 			if bold.Get() {
-				st.FontWeight = s.Bold
+				st = s.Of(st, s.FontWeight(s.Bold))
 			}
 			if italic.Get() {
-				st.Italic = true
+				st = s.Of(st, s.Italic(true))
 			}
 			if underline.Get() {
-				st.Underline = true
+				st = s.Of(st, s.Underline(true))
 			}
 			return st
-		})
+		}))
 		status(func() string {
 			if inspector.Get() {
 				return "Inspector shown"
@@ -247,25 +245,25 @@ func init() {
 
 var (
 	files     = []string{"Notes", "Photos", "Music", "Drafts"}
-	listBox   = ui.Style{Width: 260, Height: 116, Gap: 2}
-	listItem  = ui.Style{Direction: s.Horizontal, Height: 26, Padding: s.Pad(0, 8), Gap: 8, Radius: 6, Align: s.Center, Background: s.Palette.Surface}
-	gridBox   = ui.Style{Direction: s.Horizontal, Width: 260, Height: 116, Gap: 8, Align: s.Start}
-	gridItem  = ui.Style{Width: 59, Height: 72, Align: s.Center, Justify: s.Center, Gap: 6, Radius: 8, Background: s.Palette.Surface}
-	gridLabel = ui.Style{NoWrap: true, FontSize: 12}
+	listBox   = s.Of(s.Width(260), s.Height(116), s.Gap(2))
+	listItem  = s.Of(s.Direction(s.Horizontal), s.Height(26), s.Padding(0, 8), s.Gap(8), s.Radius(6), s.Align(s.Center), s.Background(s.Palette.Surface))
+	gridBox   = s.Of(s.Direction(s.Horizontal), s.Width(260), s.Height(116), s.Gap(8), s.Align(s.Start))
+	gridItem  = s.Of(s.Width(59), s.Height(72), s.Align(s.Center), s.Justify(s.Center), s.Gap(6), s.Radius(8), s.Background(s.Palette.Surface))
+	gridLabel = s.Of(s.NoWrap(true), s.FontSize(12))
 )
 
 func init() {
 	demo("segmented", func() {
 		view := ui.NewSignal(0)
-		ui.Row().Style(ui.Style{Direction: s.Horizontal, Gap: 12}).Children(func() {
+		ui.Row().Style(s.Direction(s.Horizontal), s.Gap(12)).Children(func() {
 			ui.Segmented(view, "List", "Grid").Label("View")
 			// The same choice, in icons of your own look.
 			seg := ui.SegmentedBase(view)
-			seg.Group.Label("View").Style(ui.Style{Direction: s.Horizontal, Padding: s.Pad(3), Radius: 8, Background: s.Palette.Surface})
+			seg.Group.Label("View").Style(s.Direction(s.Horizontal), s.Padding(3), s.Radius(8), s.Background(s.Palette.Surface))
 			seg.Group.Children(func() {
 				for i, ic := range []*ui.SVG{actionsIconList, actionsIconGrid} {
 					seg.Segment().Label([]string{"List", "Grid"}[i]).
-						Style(ui.Style{Padding: s.Pad(4, 10), Radius: 6, Checked: &ui.Style{Background: s.Palette.Background}}).
+						Style(s.Padding(4, 10), s.Radius(6), s.Checked(s.Background(s.Palette.Background))).
 						Children(func() { ui.Icon(ic) })
 				}
 			})
@@ -293,8 +291,8 @@ func init() {
 }
 
 var (
-	toolbarBox = ui.Style{Width: 460, BorderWidth: 1, BorderColor: s.Palette.Border, Radius: 8, Overflow: s.Clip}
-	chapter    = ui.Style{Padding: s.Pad(12, 16), Gap: 8}
+	toolbarBox = s.Of(s.Width(460), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8), s.Overflow(s.Clip))
+	chapter    = s.Of(s.Padding(12, 16), s.Gap(8))
 )
 
 func init() {
@@ -319,17 +317,17 @@ func init() {
 				}
 				n, _ := strconv.Atoi(r.Param("n"))
 				ui.Column().Style(chapter).Children(func() {
-					ui.Textf("Chapter %d: the fox jumps over the lazy dog.", n).Style(func() ui.Style {
-						st := ui.Style{}
+					ui.Textf("Chapter %d: the fox jumps over the lazy dog.", n).Style(s.Dynamic(func() s.Attr {
+						st := s.Attr{}
 						if bold.Get() {
-							st.FontWeight = s.Bold
+							st = s.Of(st, s.FontWeight(s.Bold))
 						}
-						st.Italic = italic.Get()
+						st = s.Of(st, s.Italic(italic.Get()))
 						return st
-					})
+					}))
 					ui.Link("Next chapter", strconv.Itoa(n+1))
 				})
-			}).Style(ui.Style{Height: 72})
+			}).Style(s.Height(72))
 		})
 		status(func() string {
 			if n := shared.Get(); n > 0 {

@@ -24,7 +24,7 @@ type TableColumn struct {
 	Width, MinWidth, MaxWidth float32
 	// Align places the content of its cells: Start (the default), Center
 	// or End.
-	Align style.Align
+	Align style.Alignment
 	// Sortable lets a click on the column's header sort the rows by it
 	// (Table's Sort), as Enter and Space do on the header Tab reaches.
 	Sortable bool
@@ -69,22 +69,36 @@ type SortOrder struct {
 // background over a line, its columns parted by short lines at their
 // edges, and rows at least 32 high.
 var (
-	tableStyle     = Style{Grow: 1, Overflow: style.Clip}
-	tableHeadStyle = Style{Height: tableRowHeight, NoShrink: true, Overflow: style.Clip}
-	tableLineStyle = Style{Height: 1, NoShrink: true, Background: style.Palette.Border}
-	tableBodyStyle = Style{Overflow: style.Scroll, Grow: 1}
-	tableRowStyle  = Style{Direction: style.Horizontal, Align: style.Stretch}
-	tableCellStyle = Style{Direction: style.Horizontal, Align: style.Center, Gap: 4, Padding: style.Pad(6, 10),
-		Overflow: style.Clip, NoWrap: true}
-	tableTitleStyle   = Style{FontWeight: style.Semibold, TextColor: style.Palette.TextMuted, NoWrap: true}
-	tableSectionStyle = Style{Direction: style.Horizontal, Align: style.Center, Padding: style.Pad(6, 10),
-		Background: style.Palette.Surface, FontWeight: style.Semibold, NoWrap: true}
-	tableEdgeLTR = Style{Position: style.Absolute, Top: style.Px(0), Bottom: style.Px(0), Right: style.Px(0), Width: tableGrip,
-		Cursor: style.CursorResizeColumn, TextColor: style.Palette.Border,
-		Hover: &Style{TextColor: style.Palette.Accent}, Pressed: &Style{TextColor: style.Palette.Accent}}
-	tableEdgeRTL = Style{Position: style.Absolute, Top: style.Px(0), Bottom: style.Px(0), Left: style.Px(0), Width: tableGrip,
-		Cursor: style.CursorResizeColumn, TextColor: style.Palette.Border,
-		Hover: &Style{TextColor: style.Palette.Accent}, Pressed: &Style{TextColor: style.Palette.Accent}}
+	tableStyle     = &lazyStyle{make: func() style.Attr { return style.Overflow(style.Clip) }}
+	tableHeadStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(style.Height(tableRowHeight), style.NoShrink(true), style.Overflow(style.Clip))
+	}}
+	tableLineStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(style.Height(1), style.NoShrink(true), style.Background(style.Palette.Border))
+	}}
+	tableBodyStyle = &lazyStyle{make: func() style.Attr { return style.Of(style.Overflow(style.Scroll), style.Grow(1)) }}
+	tableRowStyle  = &lazyStyle{make: func() style.Attr { return style.Of(style.Direction(style.Horizontal), style.Align(style.Stretch)) }}
+	tableCellStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(4), style.Padding(6, 10),
+			style.Overflow(style.Clip), style.NoWrap(true))
+	}}
+	tableTitleStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(style.FontWeight(style.Semibold), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+	}}
+	tableSectionStyle = &lazyStyle{make: func() style.Attr {
+		return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(6, 10),
+			style.Background(style.Palette.Surface), style.FontWeight(style.Semibold), style.NoWrap(true))
+	}}
+	tableEdgeLTR = &lazyStyle{make: func() style.Attr {
+		return style.Of(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(0), style.Width(tableGrip),
+			style.Cursor(style.CursorResizeColumn), style.TextColor(style.Palette.Border),
+			style.Hover(style.TextColor(style.Palette.Accent)), style.Pressed(style.TextColor(style.Palette.Accent)))
+	}}
+	tableEdgeRTL = &lazyStyle{make: func() style.Attr {
+		return style.Of(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Width(tableGrip),
+			style.Cursor(style.CursorResizeColumn), style.TextColor(style.Palette.Border),
+			style.Hover(style.TextColor(style.Palette.Accent)), style.Pressed(style.TextColor(style.Palette.Accent)))
+	}}
 )
 
 const (
@@ -122,6 +136,13 @@ type TableElement[T any, K comparable] struct {
 	// look how it shows.
 	cells *Signal[ColumnRange]
 	look  CellsStyle
+	// inCell is the element holding the focus inside the rows, as an
+	// editor in a cell, for the cells to show as they hold it
+	// (CellSelect); 0 for none.
+	inCell *Signal[nodeID]
+	// outline leaves Left and Right to an OutlineTable's rows, which they
+	// expand and collapse.
+	outline bool
 }
 
 // Table returns a table of items under a header of columns, a row for
@@ -155,11 +176,12 @@ func Table[T any, K comparable, V ListValue[T]](items V, key func(T) K, columns 
 	}
 	t := newTableCore(c, slices.Clone(columns))
 	tb.t = t
-	tb.Element = Column().baseStyle(tableStyle).Role(RoleTable)
+	tb.Element = Column().baseStyle(tableStyle.get()).Role(RoleTable)
+	t.owner = tb.id
 	n := len(columns)
 	e.x(tb.id).access = func(a *platform.AccessNode) { a.ColCount = n }
 	tb.Children(func() {
-		head := c.add(kindBox).baseStyle(tableHeadStyle).Role(RoleRow)
+		head := c.add(kindBox).baseStyle(tableHeadStyle.get()).Role(RoleRow)
 		t.head = t.newStrip(head.id, true)
 		for k := range n {
 			j := t.order()[k]
@@ -173,10 +195,16 @@ func Table[T any, K comparable, V ListValue[T]](items V, key func(T) K, columns 
 				tb.headerMenu(m, -1)
 			}
 		})
-		c.add(kindBox).baseStyle(tableLineStyle)
-		rows := newList(c, key, tableBodyStyle, tableRowStyle)
+		c.add(kindBox).baseStyle(tableLineStyle.get())
+		rows := newList(c, key, tableBodyStyle.get(), tableRowStyle.get())
 		tb.Rows = rows
-		rows.Role(RoleGroup)
+		// The rows chosen are the table's change.
+		rows.ch.owner = tb.id
+		// A table is one stop of Tab, choosing rows or not, and assistive
+		// technology sees the table take the focus, its rows in it.
+		rows.Role(RoleGroup).Focusable()
+		e.x(rows.id).accessFold = true
+		e.x(tb.id).widget = accessFolder{rows.id}
 		rows.v.fixed = tableRowHeight
 		rows.v.role = RoleRow
 		t.list = rows.id
@@ -195,7 +223,7 @@ func Table[T any, K comparable, V ListValue[T]](items V, key func(T) K, columns 
 			if tb.section != nil && tb.section(r.item) {
 				// A section's header spans the columns, cell making it as
 				// column 0.
-				c.add(kindBox).baseStyle(tableSectionStyle).Children(func() { cell(r.item, 0) })
+				c.add(kindBox).baseStyle(tableSectionStyle.get()).Children(func() { cell(r.item, 0) })
 				return
 			}
 			s := t.newStrip(r.node, false)
@@ -204,7 +232,8 @@ func Table[T any, K comparable, V ListValue[T]](items V, key func(T) K, columns 
 				mk := func() {
 					parent := s.parentOf(j)
 					c.in(parent, 0, func() {
-						el := c.add(kindBox).baseStyle(t.rowCellStyle(j)).Role(RoleCell)
+						rowCell := t.rowCellStyle(j)
+						el := c.add(kindBox).baseStyle(rowCell[:]...).Role(RoleCell)
 						if t.cols[j].RowHeader {
 							el.Role(RoleRowHeader) // naming its row
 						}
@@ -247,7 +276,8 @@ func (tb *TableElement[T, K]) header(c *Context, j int) {
 	col := &t.cols[j]
 	id := col.id()
 	var h Element
-	c.in(t.head.parentOf(j), 0, func() { h = c.add(kindBox).baseStyle(t.cellStyle(j)).Role(RoleColumnHeader).Label(col.Title) })
+	cell := t.cellStyle(j)
+	c.in(t.head.parentOf(j), 0, func() { h = c.add(kindBox).baseStyle(cell[:]...).Role(RoleColumnHeader).Label(col.Title) })
 	t.cellMade(t.head, j, h.id)
 	if tb.heads == nil {
 		tb.heads = make([]Element, len(t.cols))
@@ -256,7 +286,7 @@ func (tb *TableElement[T, K]) header(c *Context, j int) {
 	h.Children(func() {
 		// The header is named by its title, which needs no node of its own
 		// beside it.
-		Text(col.Title).Style(tableTitleStyle)
+		Text(col.Title).Style(tableTitleStyle.get()).AccessHidden(true)
 		if col.sortable() {
 			tb.sortArrow(c, id)
 		}
@@ -272,7 +302,8 @@ func (tb *TableElement[T, K]) header(c *Context, j int) {
 	h.OnPointer(func(ev PointerEvent) { t.headPointer(j, ev) })
 	sorts := col.sortable()
 	if sorts || col.RowHeader {
-		e.n(h.id).base = e.styles.intern(t.cellStyle(j).With(Style{Hover: &Style{Background: style.Palette.SurfaceHover}}))
+		cell := t.cellStyle(j)
+		e.n(h.id).base = e.styles.styleID(cell[0], cell[1], style.Hover(style.Background(style.Palette.SurfaceHover)))
 		e.setStyle(h.id, e.n(h.id).base)
 	}
 	if col.RowHeader {
@@ -304,10 +335,11 @@ func (tb *TableElement[T, K]) header(c *Context, j int) {
 					order.Set(first)
 				}
 			})
+			e.userChanged(tb.id)
 			return
 		}
 		if order := tb.sort.Peek(); order != nil {
-			order.Set(sortClicked([]SortOrder{order.Peek()}, id, false)[0])
+			setByUser(e, tb.id, order, sortClicked([]SortOrder{order.Peek()}, id, false)[0])
 		}
 	})
 	Effect(func() {
@@ -333,9 +365,9 @@ func (tb *TableElement[T, K]) sortArrow(c *Context, id string) {
 				return strconv.Itoa(place + 1)
 			}
 			return ""
-		}).Style(Style{FontSize: e.theme.FontSize * 0.75, TextColor: style.Palette.TextMuted, NoShrink: true})
+		}).Style(style.FontSize(e.theme.FontSize*0.75), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		var desc bool
-		arrow := c.add(kindBox).baseStyle(Style{Width: 10, Height: 10, NoShrink: true})
+		arrow := c.add(kindBox).baseStyle(style.Width(10), style.Height(10), style.NoShrink(true))
 		arrow.Draw(func(p *Painter, r Rect) {
 			var path Path
 			if desc {
@@ -488,6 +520,25 @@ func (tb *TableElement[T, K]) Sort(order *Signal[SortOrder]) *TableElement[T, K]
 // items as it says. With Sort too, Sort holds the first.
 func (tb *TableElement[T, K]) SortBy(by *Signal[[]SortOrder]) *TableElement[T, K] {
 	tb.by.Set(by)
+	// Sort holds the first, as the app sets the columns too.
+	type first struct {
+		order SortOrder
+		to    *Signal[SortOrder]
+	}
+	Watch(func() first {
+		var f first
+		if b := tb.by.Get(); b != nil {
+			if v := b.Get(); len(v) > 0 {
+				f.order = v[0]
+			}
+		}
+		f.to = tb.sort.Get()
+		return f
+	}, func(f, _ first) {
+		if f.to != nil && f.to.Peek() != f.order {
+			f.to.Set(f.order)
+		}
+	})
 	return tb
 }
 
@@ -526,7 +577,7 @@ func (tb *TableElement[T, K]) VirtualColumns() *TableElement[T, K] {
 // pointer over them show, as a source list's: a table not filling the
 // window's width, as in a sidebar or a card.
 func (tb *TableElement[T, K]) RoundRows() *TableElement[T, K] {
-	tb.Rows.setRowStyle(tableRowStyle.With(Style{Radius: 6}))
+	tb.Rows.setRowStyle(style.Of(tableRowStyle.get(), style.Radius(6)))
 	return tb
 }
 
@@ -550,6 +601,8 @@ func (tb *TableElement[T, K]) Select(sel *Signal[K]) *TableElement[T, K] {
 // does.
 func (tb *TableElement[T, K]) SelectMany(set *Set[K]) *TableElement[T, K] {
 	tb.Rows.SelectMany(set)
+	// Assistive technology reads the table as choosing several rows.
+	tb.c.e.x(tb.id).states |= platform.AccessSelectable | platform.AccessMultiselectable
 	return tb
 }
 
@@ -595,8 +648,9 @@ func (tb *TableElement[T, K]) OnActivate(fn func(item T)) *TableElement[T, K] {
 }
 
 // RowHeight gives every row the height h, 32 by default; 0 measures them,
-// each as high as its tallest cell and at least 32. Cells of rows of a
-// height given hold their content in their middle, without the padding
+// each as high as its tallest cell and at least 32, the text of their
+// cells wrapping to the column's width. Cells of rows of a height given
+// hold their content on one line in their middle, without the padding
 // above and below that would keep short rows from shrinking.
 func (tb *TableElement[T, K]) RowHeight(h float32) *TableElement[T, K] {
 	tb.Rows.RowHeight(h)
@@ -611,8 +665,8 @@ func (tb *TableElement[T, K]) RowLabel(fn func(T) string) *TableElement[T, K] {
 }
 
 // Style sets the element's style, as Element.Style does.
-func (tb *TableElement[T, K]) Style[V StyleValue](v V) *TableElement[T, K] {
-	tb.Element.Style(v)
+func (tb *TableElement[T, K]) Style(attrs ...style.Attr) *TableElement[T, K] {
+	tb.Element.Style(attrs...)
 	return tb
 }
 
@@ -620,6 +674,41 @@ func (tb *TableElement[T, K]) Style[V StyleValue](v V) *TableElement[T, K] {
 // does.
 func (tb *TableElement[T, K]) Label[V StringValue](v V) *TableElement[T, K] {
 	tb.Element.Label(v)
+	return tb
+}
+
+// Scrollbars shows or hides the scroll bars of the table's rows, which
+// scroll, as Element.Scrollbars does a container's.
+func (tb *TableElement[T, K]) Scrollbars(visible bool) *TableElement[T, K] {
+	tb.Rows.Scrollbars(visible)
+	return tb
+}
+
+// ScrollbarAxes shows or hides the horizontal and vertical scroll bars of
+// the table's rows on their own, as Element.ScrollbarAxes does.
+func (tb *TableElement[T, K]) ScrollbarAxes(horizontal, vertical bool) *TableElement[T, K] {
+	tb.Rows.ScrollbarAxes(horizontal, vertical)
+	return tb
+}
+
+// KeepScrollbars keeps the scroll bars of the table's rows showing, as
+// Element.KeepScrollbars does.
+func (tb *TableElement[T, K]) KeepScrollbars(keep bool) *TableElement[T, K] {
+	tb.Rows.KeepScrollbars(keep)
+	return tb
+}
+
+// ScrollbarStyle styles the scroll bars of the table's rows, as
+// Element.ScrollbarStyle does.
+func (tb *TableElement[T, K]) ScrollbarStyle(st ScrollbarStyle) *TableElement[T, K] {
+	tb.Rows.ScrollbarStyle(st)
+	return tb
+}
+
+// ScrollbarInsets moves the scroll bars of the table's rows in from their
+// edges, as Element.ScrollbarInsets does.
+func (tb *TableElement[T, K]) ScrollbarInsets(in style.Edges) *TableElement[T, K] {
+	tb.Rows.ScrollbarInsets(in)
 	return tb
 }
 

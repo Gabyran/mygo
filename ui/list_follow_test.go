@@ -25,7 +25,7 @@ func TestListFollowEnd(t *testing.T) {
 	var l *ListElement[int, int]
 	atEnd := []bool{}
 	tt := NewTester(func() {
-		Column().Style(Style{Height: style.Fill}).Children(func() {
+		Column().Style(style.Height(style.Fill)).Children(func() {
 			l = List(items, self, textRow).RowHeight(20).FollowEnd()
 			Effect(func() { atEnd = append(atEnd, l.AtEnd()) })
 		})
@@ -99,7 +99,7 @@ func TestListFollowEndRowsGrow(t *testing.T) {
 				Textf("Row %d", i)
 				return
 			}
-			Box().Style(func() Style { return Style{Height: style.Px(float32(20 * lines.Get()))} })
+			Box().Style(style.Dynamic(func() style.Attr { return style.Height(float32(20 * lines.Get())) }))
 		}).FollowEnd()
 	}, 300, 408)
 	for k := 2; k < 30; k++ {
@@ -210,9 +210,9 @@ func TestListStickyHeaders(t *testing.T) {
 			made++
 			Text(s)
 		}).RowHeight(20).Header(isDay).Select(sel)
-	}, 300, 408)
+	}, 300, 400)
 	view := l.Bounds()
-	top := view.Y + 4
+	top := view.Y
 	stuck := func() (string, Rect) {
 		if l.v.stuck == nil {
 			return "", Rect{}
@@ -287,8 +287,8 @@ func TestListAtEndShowsInTheSameFrame(t *testing.T) {
 	var l *ListElement[int, int]
 	midway := false
 	tt := NewTester(func() {
-		Column().Style(Style{Height: style.Fill}).Children(func() {
-			l = List(NewSignalFunc(ints(100), nil), self, textRow).RowHeight(20).FollowEnd().Style(Style{Height: style.Px(200)})
+		Column().Style(style.Height(style.Fill)).Children(func() {
+			l = List(NewSignalFunc(ints(100), nil), self, textRow).RowHeight(20).FollowEnd().Style(style.Height(200))
 			Show(func() bool {
 				end := l.AtEnd()
 				midway = midway || inLayout()

@@ -15,9 +15,9 @@ import (
 // timeLook is the look of time inputs, made as the first of them is
 // (lazy).
 type timeLook struct {
-	timeInputStyle   Style
-	timeSegmentStyle Style
-	timeSepStyle     Style
+	timeInputStyle   style.Attr
+	timeSegmentStyle style.Attr
+	timeSepStyle     style.Attr
 }
 
 var timeLookOf lazy[timeLook]
@@ -25,17 +25,16 @@ var timeLookOf lazy[timeLook]
 func timeLooks() *timeLook {
 	return timeLookOf.get(func() timeLook {
 		return timeLook{
-			timeInputStyle: Style{
-				Direction: style.Horizontal, Align: style.Center, AlignSelf: style.Start, Padding: style.Pad(6, 8), MinHeight: 28, NoShrink: true,
-				Radius: 6, Background: style.Palette.Surface, BorderWidth: 1, BorderColor: style.Palette.Border,
-				Disabled: &Style{Opacity: style.Frac(0.45)},
-				Invalid:  &Style{BorderColor: style.Palette.Danger},
-			},
-			timeSegmentStyle: Style{
-				Padding: style.Pad(0, 2), Radius: 4,
-				Focused: &Style{Background: style.Palette.Accent, TextColor: style.Palette.AccentText},
-			},
-			timeSepStyle: Style{TextColor: style.Palette.TextMuted, Padding: style.Pad(0, 1)},
+			timeInputStyle: style.Of(
+				style.Direction(style.Horizontal), style.Align(style.Center), style.AlignSelf(style.Start), style.Padding(6, 8), style.MinHeight(28), style.NoShrink(true),
+				style.Radius(6), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+				style.Invalid(style.BorderColor(style.Palette.Danger)),
+			),
+			timeSegmentStyle: style.Of(
+				style.Padding(0, 2), style.Radius(4),
+				style.Focused(style.Background(style.Palette.Accent), style.TextColor(style.Palette.AccentText)),
+			),
+			timeSepStyle: style.Of(style.TextColor(style.Palette.TextMuted), style.Padding(0, 1)),
 		}
 	})
 }
@@ -98,18 +97,19 @@ func TimeInput(tm *Signal[time.Time]) Element {
 	})
 	// within says a segment has the focus, which the field's border shows.
 	within := NewSignal(0)
-	group.Style(func() Style {
+	group.Style(style.Dynamic(func() style.Attr {
 		if within.Get() > 0 {
-			return Style{BorderColor: style.Palette.Accent}
+			return style.BorderColor(style.Palette.Accent)
 		}
-		return Style{}
-	})
+		return style.Attr{}
+	}))
 	set := func(h, m int) {
 		t := tm.Peek()
 		y, mo, d := t.Date()
 		next := time.Date(y, mo, d, h, m, t.Second(), t.Nanosecond(), t.Location())
 		if !next.Equal(t) {
 			tm.Set(next)
+			e.userChanged(group.id)
 		}
 	}
 	group.Children(func() {
@@ -127,7 +127,7 @@ func TimeInput(tm *Signal[time.Time]) Element {
 				if k == 1 {
 					Text(tf.sep).Style(timeLooks().timeSepStyle)
 				} else if i > 0 {
-					Box().Style(Style{Width: 4})
+					Box().Style(style.Width(4))
 				}
 				segs[k] = timeSegmentView(c, f, tm, group, k, tf)
 			}
@@ -234,6 +234,12 @@ func TimeInput(tm *Signal[time.Time]) Element {
 					if r < '0' || r > '9' {
 						return false
 					}
+					if digits != nil && digits.on && !digits.inserting {
+						// With the keyboard's digits up, a hardware
+						// keyboard's key types by its text, which comes
+						// after it: typed here too, it would type twice.
+						return true
+					}
 					// Digits typed: the first sets the segment, a second makes
 					// two digits of them, or starts anew past the top; both
 					// typed, or one that can't begin two, go on to the minutes.
@@ -302,20 +308,39 @@ type digitsEditor struct {
 	on    bool
 	shows uint32
 	key   func(KeyEvent) bool
+	// inserting says the keys come from the text typed (insert).
+	inserting bool
 }
 
 // insert types the digits of s into the segment with the focus, which
-// goes on from the hours to the minutes as they are typed.
+// goes on from the hours to the minutes as they are typed: the digits of
+// every script, as Arabic's keyboard types ٠ to ٩.
 func (d *digitsEditor) insert(s string, replace bool, from, to int) {
 	for _, r := range s {
 		ed, ok := d.e.editor().(*digitsEditor)
 		if !ok {
 			return
 		}
-		if r >= '0' && r <= '9' {
-			ed.key(KeyEvent{Key: Key0 + Key(r-'0')})
+		if v, ok := digitValue(r); ok {
+			ed.inserting = true
+			ed.key(KeyEvent{Key: Key0 + Key(v)})
+			ed.inserting = false
 		}
 	}
+}
+
+// digitValue returns the value of r, a decimal digit of any script: the
+// digits of a script run from 0 to 9 in a row of code points, and those
+// of a few, as the mathematical ones, follow each other.
+func digitValue(r rune) (int, bool) {
+	if !unicode.IsDigit(r) {
+		return 0, false
+	}
+	start := r
+	for unicode.IsDigit(start - 1) {
+		start--
+	}
+	return int(r-start) % 10, true
 }
 
 func (d *digitsEditor) compose(string, int, bool, int, int) {}
@@ -332,8 +357,12 @@ func (d *digitsEditor) inputState() platform.TextInputState {
 // or its half of the day.
 func timeSegmentView(c *Context, f *formats, tm *Signal[time.Time], group Element, k int, tf timeFormat) Element {
 	e := c.e
-	seg := c.add(kindBox).baseStyle(timeLooks().timeSegmentStyle).Focusable().Role(RoleStepper)
+	seg := c.add(kindBox).baseStyle(timeLooks().timeSegmentStyle).Focusable().Role(RoleStepper).control()
 	id := seg.id
+	if k < 2 {
+		// Up and Down move the hours and the minutes by one.
+		seg.Step(1)
+	}
 	seg.Label(func() string {
 		m := f.texts()
 		switch k {

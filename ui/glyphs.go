@@ -10,7 +10,7 @@ import (
 
 // Font is a font for text a Draw function places itself, glyph by glyph
 // (Shape), as a terminal's grid or a code editor's lines: a family list
-// as Style.Font takes it, a size in DIPs (14 when 0), a weight from 100
+// as s.Font takes it, a size in DIPs (14 when 0), a weight from 100
 // to 900 (400 when 0), italics, and OpenType features, comma separated
 // ("liga=0, calt=0").
 type Font struct {
@@ -92,17 +92,26 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c style.Color) {
 		return
 	}
 	sys := p.e.text
-	s := p.scale
+	// Rasterized at the size a transform shows them at, if it scales
+	// them (glyphSpace).
+	gs := glyphSpace{scale: p.scale, q: 1}
+	if p.xf.Set {
+		last := glyphs[len(glyphs)-1]
+		if f := glyphs[0].font; f != nil {
+			gs = p.glyphSpaceAt(x+(glyphs[0].X+last.X+last.Advance)/2, y, f.Size)
+		}
+	}
+	s := gs.scale
 	shade := text.ShadeOf(c.R, c.G, c.B)
 	gc := sceneColor(c.Alpha(p.opacity))
-	baseline := sys.Baseline(y * s)
+	baseline := sys.Baseline(y*s + gs.dy)
 	start := int32(len(p.s.Glyphs))
 	left, right := p.clip.X*s, (p.clip.X+p.clip.W)*s
 	for _, g := range glyphs {
 		if g.font == nil {
 			continue
 		}
-		pen := (x + g.X) * s
+		pen := (x+g.X)*s + gs.dx
 		if !p.xf.Set && (pen > right || pen+(g.Advance+g.font.Size)*s < left) {
 			continue
 		}
@@ -112,13 +121,13 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c style.Color) {
 		} else if g.flat {
 			sh = text.Flat
 		}
-		gi := sys.Glyph(g.font, g.id, s, pen, sh, false, true)
+		gi := sys.Glyph(g.font, g.id, s, pen, sh, p.lcd(), gs.hint())
 		if !gi.OK {
 			continue
 		}
 		gb := baseline
 		if g.y != 0 {
-			gb = sys.Baseline((y + g.y) * s)
+			gb = sys.Baseline((y+g.y)*s + gs.dy)
 		}
 		p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
 			X: float32(math.Floor(float64(pen))) + gi.Left, Y: gb + gi.Top, W: float32(gi.W), H: float32(gi.H),
@@ -127,6 +136,6 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c style.Color) {
 		})
 	}
 	if end := int32(len(p.s.Glyphs)); end > start {
-		p.s.Ops = append(p.s.Ops, scene.Op{Kind: scene.OpGlyphs, Start: start, End: end, Transform: p.xf})
+		gs.op(p, start, end)
 	}
 }

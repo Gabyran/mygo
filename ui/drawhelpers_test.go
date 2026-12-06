@@ -71,7 +71,7 @@ func TestParsedPathDraws(t *testing.T) {
 	// and a frame paints again when the mask atlas makes room.
 	render := func(path func() *Path) []byte {
 		return Render(func() {
-			Box().Style(Style{Width: style.Fill, Height: style.Fill, Background: style.RGB(255, 255, 255)}).Draw(func(pt *Painter, r Rect) {
+			Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255))).Draw(func(pt *Painter, r Rect) {
 				pt.FillPath(path(), style.RGB(0, 0, 255))
 				pt.StrokePath(path().Trim(0, 0.5), 3, style.RGB(255, 0, 0))
 			})
@@ -112,11 +112,11 @@ func TestTransformHelpers(t *testing.T) {
 func TestStrokeDashedAndDrawOver(t *testing.T) {
 	red, blue := style.RGB(255, 0, 0), style.RGB(0, 0, 255)
 	tt := NewTester(func() {
-		Box().Style(Style{Width: style.Px(100), Height: style.Px(60)}).
+		Box().Style(style.Width(100), style.Height(60)).
 			Draw(func(p *Painter, r Rect) { p.StrokeDashed(r, red, 6, 2) }).
 			DrawOver(func(p *Painter, r Rect) { p.Fill(Rect{r.X, r.Y, 10, 10}, blue, 0) }).
 			Children(func() {
-				Box().Style(Style{Width: style.Px(40), Height: style.Px(40), Background: style.RGB(0, 255, 0)})
+				Box().Style(style.Width(40), style.Height(40), style.Background(style.RGB(0, 255, 0)))
 			})
 	}, 200, 100)
 	var dashed, child, over = -1, -1, -1
@@ -154,13 +154,13 @@ func TestAnimationFrameRate(t *testing.T) {
 	full := false
 	draws := 0
 	tt := newTesterWith(func(h *testHost) { h.hz = 120 }, func() {
-		Box().Style(Style{Width: style.Px(100), Height: style.Px(20)}).Draw(func(p *Painter, r Rect) {
+		Box().Style(style.Width(100), style.Height(20)).Draw(func(p *Painter, r Rect) {
 			draws++
 			if fps > 0 {
 				p.AnimationFrameRate(fps)
 			}
 		})
-		Box().Style(Style{Width: style.Px(10), Height: style.Px(10)}).Draw(func(p *Painter, r Rect) {
+		Box().Style(style.Width(10), style.Height(10)).Draw(func(p *Painter, r Rect) {
 			if full {
 				p.AnimationFrame()
 			}
@@ -214,5 +214,59 @@ func TestAnimationFrameRate(t *testing.T) {
 	paints(120, 8)
 	if tt.h.frameRate != 0 || tt.FrameRequested() {
 		t.Errorf("at rest: told %v, frame asked %v", tt.h.frameRate, tt.FrameRequested())
+	}
+}
+
+// RepaintAfter paints a drawing again once its time comes, on the
+// window's clock, and in no frame before: the earliest time asked for
+// wins, and an element that went asks for nothing.
+func TestRepaintAfter(t *testing.T) {
+	draws := 0
+	after := []time.Duration{time.Second}
+	show := NewSignal(true)
+	tt := NewTester(func() {
+		Show(show.Get, func() {
+			Box().Style(style.Width(20), style.Height(20)).Draw(func(p *Painter, r Rect) {
+				draws++
+				for _, d := range after {
+					p.RepaintAfter(d)
+				}
+			})
+		})
+	}, 100, 100)
+	if draws != 1 {
+		t.Fatalf("painted %d times at first", draws)
+	}
+	before := tt.Stats()
+	tt.Advance(500 * time.Millisecond)
+	if draws != 1 {
+		t.Fatal("painted again before its time")
+	}
+	tt.Advance(500 * time.Millisecond)
+	if draws != 2 {
+		t.Fatalf("painted %d times once its time came, want 2", draws)
+	}
+	if d := tt.Stats(); d.Bindings != before.Bindings || d.Measured != before.Measured {
+		t.Fatal("repainting ran bindings or laid out")
+	}
+	// Two times asked for in one painting: the earlier.
+	after = []time.Duration{time.Second, 100 * time.Millisecond}
+	tt.Advance(time.Second)
+	if draws != 3 {
+		t.Fatalf("painted %d times, want 3", draws)
+	}
+	tt.Advance(100 * time.Millisecond)
+	if draws != 4 {
+		t.Fatalf("the earlier time did not paint it: %d", draws)
+	}
+	// Gone, it paints no more, and nothing waits for it.
+	after = []time.Duration{time.Second}
+	tt.Advance(100 * time.Millisecond)
+	show.Set(false)
+	tt.Frame()
+	n := draws
+	tt.Advance(2 * time.Second)
+	if draws != n || tt.FrameRequested() {
+		t.Fatalf("gone, it painted %d more times, asking for frames: %v", draws-n, tt.FrameRequested())
 	}
 }

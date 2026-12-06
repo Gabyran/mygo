@@ -34,6 +34,7 @@ func (w *Window) attachContent(content Content) {
 	w.conn = &surface.Conn{
 		Surface:        s,
 		Window:         w,
+		Menus:          windowMenus{w},
 		ContentCorners: w.contentCorners(),
 		Clipboard:      backend().Clipboard(),
 		StartDataDrag:  w.startDataDrag,
@@ -156,8 +157,10 @@ func pageGet[T any](w *Window, fn func(n platform.Window) T) T {
 	return get(w, fn)
 }
 
-// Invalidate redraws the window's Content, as after a change of the state
-// its user interface shows. It is safe from any goroutine; calls made
+// Invalidate redraws the window's Content, and looks again at its
+// vibrancy (SetVibrancy). It runs no view again: a native UI view shows
+// new state as the signals it reads change, set from a goroutine in
+// Update or Context.Post. It is safe from any goroutine; calls made
 // before the next frame make one frame. It does nothing for a web page.
 func (w *Window) Invalidate() {
 	if !w.content || !w.invalidating.CompareAndSwap(false, true) {
@@ -170,8 +173,11 @@ func (w *Window) Invalidate() {
 }
 
 // Update runs fn on the main thread, where the window's Content and its
-// signals live, then wakes the Content for its next frame. Goroutines
-// change the signals the interface shows through it:
+// signals live, as the Content runs an event handler: with the window's
+// context current (ui.Current), and the writes of its signals batched, so
+// that what they wake runs once, as fn returns. Then it wakes the Content
+// for its next frame. Goroutines change the signals the interface shows
+// through it:
 //
 //	go func() {
 //		items := load()
@@ -185,7 +191,11 @@ func (w *Window) Invalidate() {
 // sets it in every Update and only its changes lay out and paint.
 func (w *Window) Update(fn func()) {
 	postMain(func() {
-		fn()
+		if c := w.conn; c != nil && c.Handle != nil {
+			c.Handle(fn)
+		} else {
+			fn()
+		}
 		w.contentChanged()
 	})
 }

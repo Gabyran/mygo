@@ -22,7 +22,7 @@ giving one:
 ```go
 ui.Slider(volume, 0, 100).Label("Volume")
 ui.TextInput(query).Placeholder("Search").Label("Search")
-ui.Box().Style(ui.Style{Width: 24, Height: 24}).Draw(drawIcon).Label("Unread messages")
+ui.Box().Style(s.Width(24), s.Height(24)).Draw(drawIcon).Label("Unread messages")
 ```
 
 `Element.Key` names an element for the [automation
@@ -40,7 +40,7 @@ focus or clicks, or has a `Role` or a `Label`. Built-in widgets set their
 own roles; for a custom element drawn as a control of your own, set `Role`:
 
 ```go
-ui.Box().Style(ui.Style{Width: 36, Height: 20}).
+ui.Box().Style(s.Width(36), s.Height(20)).
 	Focusable().Role(ui.RoleSwitch).Label("Wi-Fi").Checked(wifi).
 	OnClick(func() { wifi.Set(!wifi.Peek()) })
 ```
@@ -73,8 +73,8 @@ Available roles in `package ui`:
   out:
 
 ```go
-ui.Row().Style(ui.Style{Gap: 6}).Children(func() {
-	ui.Text("$40").Style(ui.Style{Strikethrough: true, TextColor: s.Palette.TextMuted}).Role(ui.RoleDeletion)
+ui.Row().Style(s.Gap(6)).Children(func() {
+	ui.Text("$40").Style(s.Strikethrough(true), s.TextColor(s.Palette.TextMuted)).Role(ui.RoleDeletion)
 	ui.Text("$30").Role(ui.RoleInsertion)
 })
 ```
@@ -90,8 +90,9 @@ element reads as one, named by the texts inside it when it has no
 Elements report their interactive states automatically:
 
 - `Focusable()` marks an element as focusable and puts it in Tab order.
-- `Disabled(v)` marks an element as disabled, takes it out of focus and
-  input, and applies its `Disabled` style. `v` may be a `bool`, signal,
+- `Disabled(v)` marks an element and those inside it as disabled, takes
+  them out of focus and input, applies their `Disabled` styles, and shows
+  them at half their opacity. `v` may be a `bool`, signal,
   memo or function.
 - `Checked(v)` marks a check box, switch, radio, toggle or menu item as
   checked and applies its `Checked` style.
@@ -113,6 +114,9 @@ Elements report their interactive states automatically:
   without showing it as `Checked`; on an option it replaces `Checked`. A
   table or a grid whose rows or cells say it chooses them, as ARIA's grid
   holds its cells' `aria-selected`.
+- `AccessMixed(v)` says a check box or a toggle drawn its own way is
+  partly on, as ARIA's `aria-checked="mixed"`: a box of a group whose
+  boxes differ. `CheckboxStateBase` says it of `CheckMixed`.
 - `PositionInSet(pos, size)` gives an element's place among all of its
   set, for a list that makes only the items in view ("12 of 50"). The
   options of a list box, the items of a menu and the tabs of a tab list

@@ -99,7 +99,11 @@ func (s *sideScroll) follow(e *engine, w float32, rtl bool) {
 // revealX scrolls the rows sideways as little as shows the part of them
 // from x, w wide, in the container's box: past what stays pinned at their
 // start, unless it is what stays there.
-func (v *virtual[T, K]) revealX(x, w float32) {
+func (v *virtual[T, K]) revealX(x, w float32) { v.revealSide(x, w, true) }
+
+// revealSide is revealX, of a part that may be pinned or not: one that
+// scrolls under the pinned part is scrolled out from under it.
+func (v *virtual[T, K]) revealSide(x, w float32, mayPin bool) {
 	s := v.side
 	if s == nil || s.room(v.w) == 0 {
 		return
@@ -108,12 +112,12 @@ func (v *virtual[T, K]) revealX(x, w float32) {
 	from, to := l, l+v.w
 	if s.pinned > 0 {
 		if v.e.rtlAt(v.id) {
-			if x >= to-s.pinned && x+w <= to {
+			if mayPin && x >= to-s.pinned && x+w <= to {
 				return
 			}
 			to -= s.pinned
 		} else {
-			if x >= from && x+w <= from+s.pinned {
+			if mayPin && x >= from && x+w <= from+s.pinned {
 				return
 			}
 			from += s.pinned
@@ -187,7 +191,7 @@ func (r *endReach) check(e *engine, first, last, n int) {
 // as it. A header above the rows goes with them through ScrollWith. Table
 // does this for its columns.
 //
-//	head := ui.Row().Style(ui.Style{Overflow: s.Clip}).Children(titles)
+//	head := ui.Row().Style(s.Overflow(s.Clip)).Children(titles)
 //	ui.List(rows, Row.Key, row).RowWidth(600).ScrollWith(head)
 func (l *ListElement[T, K]) RowWidth[V FloatValue](w V) *ListElement[T, K] {
 	if l.v.side == nil {
@@ -262,6 +266,34 @@ func (l *ListElement[T, K]) NearEnd(n int) *ListElement[T, K] {
 	return l
 }
 
+// KeepAccent shows the chosen rows in the accent while neither the list
+// nor anything in it has the keyboard focus too. Without it they show
+// there in the theme's SurfacePressed, a gray, with the text's own color,
+// as AppKit's tables do, so that of two lists the one the keys move
+// stands out. Set it for a list whose keys another control takes, as the
+// results under a launcher's search field. A list with a SelectionColor
+// keeps it with or without the focus.
+func (l *ListElement[T, K]) KeepAccent() *ListElement[T, K] {
+	l.keep = true
+	l.focus.Set(true)
+	return l
+}
+
+// KeepFocus has the list choose its rows without taking the keyboard
+// focus, for a list whose keys another control takes, as the options of a
+// combo box or a command palette under its field, which moves the choice
+// (Select's signal) with its own keys: a press on a row, or between the
+// rows, leaves the focus where it is, and neither the list nor its rows
+// take the focus, by Tab or for assistive technology, which reads them as
+// a list choosing its rows. The rows chosen show in the accent, as
+// KeepAccent's.
+func (l *ListElement[T, K]) KeepFocus() *ListElement[T, K] {
+	l.Element.KeepFocus()
+	l.Element.TabStop(false)
+	l.c.e.n(l.id).flags &^= flagFocusable
+	return l.KeepAccent()
+}
+
 // SelectionColor fills the rows chosen with c in place of the accent, as
 // a quiet gray in a file tree beside an editor, where the accent would be
 // loud: with or without the focus, and in a window not drawn as active,
@@ -286,17 +318,17 @@ func (l *ListElement[T, K]) SelectionTextColor(c style.Color) *ListElement[T, K]
 // selectionStyles returns the styles chosen rows add over theirs, without
 // the focus and with it: the accent, or the list's SelectionColor and
 // SelectionTextColor.
-func selectionStyles(bg, fg style.Color) (dim, focus Style) {
-	dim, focus = chosenDim, chosenFocus
+func selectionStyles(bg, fg style.Color) (dim, focus style.Attr) {
+	dim, focus = chosenDim.get(), chosenFocus.get()
 	switch {
 	case bg.IsSet():
 		if !fg.IsSet() {
 			fg = style.Palette.Text
 		}
-		dim = Style{Background: bg, TextColor: fg}
+		dim = style.Of(style.Background(bg), style.TextColor(fg))
 		focus = dim
 	case fg.IsSet():
-		focus = Style{Background: style.Palette.Accent, TextColor: fg}
+		focus = style.Of(style.Background(style.Palette.Accent), style.TextColor(fg))
 	}
 	return dim, focus
 }

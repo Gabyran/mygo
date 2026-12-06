@@ -11,24 +11,24 @@ import (
 
 // indicatorLooks are the looks of the widgets of this file, under the app's, made
 // as the first is.
-type indicatorLooks struct{ crumbsStyle, crumbStyle, crumbLastStyle, stepperStyle, stepperArrow, meterStyle, ratingStyle Style }
+type indicatorLooks struct{ crumbsStyle, crumbStyle, crumbLastStyle, stepperStyle, stepperArrow, meterStyle, ratingStyle style.Attr }
 
 var indicatorLooksMade *indicatorLooks
 
 func indicatorLooksOf() *indicatorLooks {
 	return looks(&indicatorLooksMade, func() *indicatorLooks {
 		return &indicatorLooks{
-			crumbsStyle: Style{Direction: style.Horizontal, Align: style.Center, Gap: 2, MinWidth: style.Px(0)},
-			crumbStyle: Style{Direction: style.Horizontal, Align: style.Center, Padding: style.Pad(2, 6), Radius: 6, MinWidth: 24,
-				NoWrap: true, MaxLines: 1, TextColor: style.Palette.TextMuted, Hover: &Style{Background: style.Palette.SurfaceHover}},
-			crumbLastStyle: Style{Direction: style.Horizontal, Align: style.Center, Padding: style.Pad(2, 6), MinWidth: 24,
-				NoWrap: true, MaxLines: 1, FontWeight: style.Medium},
-			stepperStyle: Style{Width: 20, Radius: 6, BorderWidth: 1, BorderColor: style.Palette.Border, Background: style.Palette.Surface,
-				Overflow: style.Clip, NoShrink: true},
-			stepperArrow: Style{Height: 14, Hover: &Style{Background: style.Palette.SurfaceHover},
-				Pressed: &Style{Background: style.Palette.SurfacePressed}},
-			meterStyle:  Style{Height: 8, MinWidth: 80, Radius: 4, Background: style.Palette.Border},
-			ratingStyle: Style{Direction: style.Horizontal, Gap: 2, NoShrink: true},
+			crumbsStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(2), style.MinWidth(0)),
+			crumbStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(2, 6), style.Radius(6), style.MinWidth(24),
+				style.NoWrap(true), style.MaxLines(1), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover))),
+			crumbLastStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(2, 6), style.MinWidth(24),
+				style.NoWrap(true), style.MaxLines(1), style.FontWeight(style.Medium)),
+			stepperStyle: style.Of(style.Width(20), style.Radius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Surface),
+				style.Overflow(style.Clip), style.NoShrink(true)),
+			stepperArrow: style.Of(style.Height(14), style.Hover(style.Background(style.Palette.SurfaceHover)),
+				style.Pressed(style.Background(style.Palette.SurfacePressed))),
+			meterStyle:  style.Of(style.Height(8), style.MinWidth(80), style.Radius(4), style.Background(style.Palette.Border)),
+			ratingStyle: style.Of(style.Direction(style.Horizontal), style.Gap(2), style.NoShrink(true)),
 		}
 	})
 }
@@ -69,7 +69,7 @@ func Breadcrumbs[V ListValue[string]](items V, choose func(i int)) Element {
 			Untrack(func() struct{} {
 				for i, item := range list {
 					if i > 0 {
-						chevron(c, chevronRight).Style(Style{TextColor: style.Palette.TextMuted})
+						chevron(c, chevronRight).Style(style.TextColor(style.Palette.TextMuted))
 					}
 					if i == len(list)-1 {
 						last := c.add(kindBox).baseStyle(indicatorLooksOf().crumbLastStyle).Role(RoleText).Label(item)
@@ -100,14 +100,14 @@ func Breadcrumbs[V ListValue[string]](items V, choose func(i int)) Element {
 func Stepper(value *Signal[float64], lo, hi, step float64) Element {
 	c := cur()
 	e := c.e
-	el := c.add(kindBox).baseStyle(indicatorLooksOf().stepperStyle).Focusable().Role(RoleStepper)
+	el := c.add(kindBox).baseStyle(indicatorLooksOf().stepperStyle).Focusable().Role(RoleStepper).control().Step(step)
 	id := el.id
 	set := func(v float64) {
 		v = math.Max(lo, math.Min(hi, v))
 		if step > 0 {
 			v = math.Min(hi, lo+math.Round((v-lo)/step)*step)
 		}
-		value.Set(v)
+		setByUser(e, id, value, v)
 	}
 	el.OnKey(func(k KeyEvent) bool {
 		if k.Mods != 0 {
@@ -271,7 +271,12 @@ func Meter[V FloatValue](value V, lo, hi float64, levels *MeterLevels) Element {
 			f = float32(max(0, min((v-lo)/(hi-lo), 1)))
 		}
 		if f > 0 {
-			p.Fill(Rect{r.X, r.Y, r.W * f, r.H}, levels.color(v), min(r.H/2, e.style(id).Radius))
+			// From its start: the right right to left.
+			x := r.X
+			if e.rtlAt(id) {
+				x = r.X + r.W*(1-f)
+			}
+			p.Fill(Rect{x, r.Y, r.W * f, r.H}, levels.color(v), min(r.H/2, e.style(id).Radius))
 		}
 	})
 	bindFloat(value, func(f float64) {
@@ -296,14 +301,14 @@ func Meter[V FloatValue](value V, lo, hi float64, levels *MeterLevels) Element {
 func Rating(value *Signal[int], max int) Element {
 	c := cur()
 	e := c.e
-	el := c.add(kindBox).baseStyle(indicatorLooksOf().ratingStyle).Focusable().Role(RoleSlider)
+	el := c.add(kindBox).baseStyle(indicatorLooksOf().ratingStyle).Focusable().Role(RoleSlider).control().Step(1)
 	id := el.id
 	hover := NewSignal(-1)
 	set := func(v int) {
 		if v < 0 {
 			v = 0
 		}
-		value.Set(min(v, max))
+		setByUser(e, id, value, min(v, max))
 	}
 	el.OnKey(func(k KeyEvent) bool {
 		if k.Mods != 0 {
@@ -326,7 +331,7 @@ func Rating(value *Signal[int], max int) Element {
 	size := c.Theme().FontSize * 1.25
 	el.Children(func() {
 		for i := range max {
-			star := c.add(kindBox).baseStyle(Style{Width: style.Length(size), Height: style.Length(size), NoShrink: true})
+			star := c.add(kindBox).baseStyle(style.Width(style.Length(size)), style.Height(style.Length(size)), style.NoShrink(true))
 			star.OnHover(func(in bool) {
 				if in {
 					hover.Set(i)
@@ -384,10 +389,10 @@ func Rating(value *Signal[int], max int) Element {
 func Avatar(name string, image *Bitmap) Element {
 	c := cur()
 	size := c.Theme().FontSize * 2.25
-	el := c.add(kindBox).baseStyle(Style{Width: style.Length(size), Height: style.Length(size), Radius: size / 2, Overflow: style.Clip,
-		NoShrink: true, Align: style.Center, Justify: style.Center}).Role(RoleImage).Label(name)
+	el := c.add(kindBox).baseStyle(style.Width(style.Length(size)), style.Height(style.Length(size)), style.Radius(size/2), style.Overflow(style.Clip),
+		style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Role(RoleImage).Label(name)
 	if image != nil {
-		el.Children(func() { Image(image).Fit(Cover).Style(Style{Width: style.Fill, Height: style.Fill}) })
+		el.Children(func() { Image(image).Fit(Cover).Style(style.Width(style.Fill), style.Height(style.Fill)) })
 		return el
 	}
 	// The hue of the name's FNV-1a hash.
@@ -395,9 +400,9 @@ func Avatar(name string, image *Bitmap) Element {
 	for i := 0; i < len(name); i++ {
 		h = (h ^ uint32(name[i])) * 16777619
 	}
-	el.Style(Style{Background: hslColor(float64(h%360), 0.45, 0.55), TextColor: style.RGB(255, 255, 255)})
+	el.Style(style.Background(hslColor(float64(h%360), 0.45, 0.55)), style.TextColor(style.RGB(255, 255, 255)))
 	el.Children(func() {
-		Text(initials(name)).Style(Style{FontWeight: style.Semibold, FontSize: size * 0.4, NoWrap: true})
+		Text(initials(name)).Style(style.FontWeight(style.Semibold), style.FontSize(size*0.4), style.NoWrap(true))
 	})
 	return el
 }
@@ -452,8 +457,8 @@ func hslColor(h, s, l float64) style.Color {
 
 // Spinner returns an indicator of work of unknown length, as AppKit's
 // spinning progress indicator: spokes turning, as high as 1.25 times the
-// font size, in the theme's muted text color, or the TextColor a Style
-// gives it. It paints a twelfth of a turn on every twelfth of 0.9 s,
+// font size, in the theme's muted text color, or the s.TextColor it is
+// given. It paints a twelfth of a turn on every twelfth of 0.9 s,
 // while it shows, without running a binding or laying anything out. It
 // goes on turning while the desktop asks for less motion, as the system's
 // spinners do: it shows that something is going on. Assistive technology
@@ -462,7 +467,7 @@ func Spinner() Element {
 	c := cur()
 	e := c.e
 	size := c.Theme().FontSize * 1.25
-	el := c.add(kindBox).baseStyle(Style{Width: style.Px(size), Height: style.Px(size), NoShrink: true, TextColor: style.Palette.TextMuted}).
+	el := c.add(kindBox).baseStyle(style.Width(size), style.Height(size), style.NoShrink(true), style.TextColor(style.Palette.TextMuted)).
 		Role(RoleProgress)
 	id := el.id
 	x := e.x(id)

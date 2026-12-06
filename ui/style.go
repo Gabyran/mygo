@@ -1,29 +1,37 @@
 package ui
 
 import (
-	"math"
+	"math/bits"
+	"reflect"
+	"slices"
+	"sync/atomic"
 	"unsafe"
 
+	sa "github.com/egoist/mygo/internal/styleattr"
 	"github.com/egoist/mygo/style"
 )
 
-// Style is how an element looks and lays out: one value, set with
-// Element.Style, shared between elements and compared as a whole. The
-// values of its fields are in package style (imported as s):
-// ui.Style{Width: s.Fill, Align: s.Center, Padding: s.Pad(16)}. The zero
-// value of every field means "not set", so that a literal names only what
-// it sets and Style.With merges styles field by field. Text properties
-// (Font, FontSize, FontWeight, Italic, TextColor, LineHeight, TextAlign,
-// LetterSpacing, Underline, Strikethrough) are inherited by the text inside the element, as in CSS.
-//
-// The window keeps one copy of every distinct style: a thousand rows with
-// the same style share it.
-type Style struct {
+// cstyle is a resolved style: the attributes given an element
+// (package style's, Element.Style) decoded into what the engine reads,
+// one value the window keeps one copy of (styleTable), compared as a
+// whole: a thousand rows with the same style share it. Its fields hold
+// the properties, set marks the units (internal/styleattr) the
+// attributes set, so that an explicit zero (s.Padding(0)) is told from
+// none, and merging styles copies what one sets over another. Text
+// properties (Font, FontSize, FontWeight, Italic, TextColor, LineHeight,
+// TextAlign, LetterSpacing, Underline, Strikethrough) are inherited by
+// the text inside the element, as in CSS.
+type cstyle struct {
+	// The table compares styles by their bytes (equal), never with ==,
+	// which would link an equality function of every field, kilobytes,
+	// for each type holding one: none is made for a type that cannot be
+	// compared.
+	_ [0]func()
 	// Direction lays the children out side by side (Horizontal) or top to
 	// bottom (Vertical, the default); Reverse lays them out the other way,
 	// a row from its end, a column from its bottom, as CSS's row-reverse
 	// and column-reverse: Justify's Start is then the end or the bottom.
-	Direction style.Direction
+	Direction style.Axis
 	Reverse   bool
 	// Width and Height size the element: a number of DIPs, Percent of the
 	// parent's content box, Fill (all of it) or Auto (its content's size,
@@ -54,28 +62,39 @@ type Style struct {
 	// shrinking below its size when the room is short. In a row, none
 	// shrinks below its widest word, or its MinWidth when set (CSS's
 	// min-width: auto). A widget's own
-	// Grow, as a list's, gives way to a Width or Height the app sets
+	// Grow, as a Spacer's, gives way to a Width or Height the app sets
 	// along the parent's direction, unless the app sets Grow too.
 	Grow     float32
 	NoShrink bool
+	// Basis is the size the element starts from along its parent's
+	// direction before it grows or shrinks, as CSS's flex-basis; Shrink is
+	// its share of what the children give up where the room is short, in
+	// proportion to that size: 1 unless set, 0 as NoShrink.
+	Basis  style.Length
+	Shrink float32
 	// yieldGrow says along which axes (1 across, 2 down) the widget's own
 	// Grow gives way to a size the app set.
 	yieldGrow uint8
+	// natural says the widget's Width and Height are the size of what it
+	// shows, an Image's picture's, which give way to the app's insets on
+	// both sides of an axis as an auto size does (composeStyle).
+	natural bool
 	// AspectRatio makes the element's height its width divided by it, or
 	// its width its height times it when only the height is known, as
-	// CSS's aspect-ratio: 16.0 / 9 for a video.
+	// CSS's aspect-ratio: 16.0 / 9 for a video. With neither set, a column
+	// that stretches it gives it its width: a card's square cover.
 	AspectRatio float32
 	// Align places the children across the direction (Stretch by
 	// default), Justify along it; AlignSelf places the element in its
 	// parent, over the parent's Align.
-	Align     style.Align
-	Justify   style.Align
-	AlignSelf style.Align
+	Align     style.Alignment
+	Justify   style.Alignment
+	AlignSelf style.Alignment
 	// AlignContent places the lines of a Wrap across the direction, and a
 	// grid's rows down it, in the room they leave: Start by default for
 	// lines, and for a grid's rows sharing the room among those that fit
 	// their content; Stretch grows the lines to fill it.
-	AlignContent style.Align
+	AlignContent style.Alignment
 
 	// Columns and Rows lay the children out in a grid, as CSS grid does:
 	// they fill its cells row by row, or go where ColumnStart and RowStart
@@ -87,10 +106,10 @@ type Style struct {
 	// JustifyItems places its children in their cells horizontally
 	// (Stretch by default), Align vertically.
 	Columns, Rows style.TrackList
-	JustifyItems  style.Align
+	JustifyItems  style.Alignment
 	// JustifySelf places the element in its grid cell horizontally, over
 	// its grid's JustifyItems, as AlignSelf does vertically.
-	JustifySelf style.Align
+	JustifySelf style.Alignment
 	// ColumnStart and RowStart put the element in a column and a row of
 	// its grid, counting from 1 (0 places it); ColumnSpan and RowSpan
 	// make it span that many, a negative span every track to the last the
@@ -101,9 +120,11 @@ type Style struct {
 	// inside its border (CSS's padding box), of which their percentages
 	// are; Sticky leaves it in the flow and holds it that far in from the
 	// edges of the scroll containers around it while its parent shows.
-	// Start and End are the left and the right, the right and the left
-	// right to left, over Left and Right.
-	Position                 style.Position
+	// Otherwise they move the element from where its parent's flow puts
+	// it, its siblings staying, as CSS's relative positioning. Start and
+	// End are the left and the right, the right and the left right to
+	// left, over Left and Right.
+	Position                 style.PositionMode
 	Top, Right, Bottom, Left style.Length
 	Start, End               style.Length
 	// Attach takes the element out of its parent's flow, as Absolute
@@ -118,13 +139,13 @@ type Style struct {
 	// tree.
 	ZIndex int16
 	// Overflow clips the children to the element, or scrolls them.
-	Overflow style.Overflow
+	Overflow style.OverflowMode
 	// SnapAlign marks a place where the scroll container around the
 	// element comes to rest, if it snaps (Element.ScrollSnap): where the
 	// element's Start, Center or End lines up with the container's content
 	// box, as CSS's scroll-snap-align; SnapAlignX and SnapAlignY on one
 	// axis only.
-	SnapAlign, SnapAlignX, SnapAlignY style.Align
+	SnapAlign, SnapAlignX, SnapAlignY style.Alignment
 	// Invisible hides the element and what is inside it, which keep their
 	// room but paint nothing and take neither the pointer, the focus nor
 	// assistive technology, as CSS's visibility: hidden. Element.Hidden
@@ -140,21 +161,24 @@ type Style struct {
 	Background  style.Color
 	BorderWidth float32
 	Borders     style.Edges
-	BorderStyle style.BorderStyle
+	BorderStyle style.LineStyle
 	BorderColor style.Color
 	Radius      float32
 	Corners     style.Corners
 	// Gradient fills the element in place of Background: a
-	// *LinearGradient, *RadialGradient or *ConicGradient, or *Stripes,
-	// which paint over Background. BorderGradient paints the border in
-	// place of BorderColor. A style holds them by pointer: make them
-	// once, as package variables, as the styles of states are.
+	// LinearGradient, RadialGradient or ConicGradient, or Stripes, which
+	// paint over Background. BorderGradient paints the border in place of
+	// BorderColor. Styles compare them as the one value given (sameValue):
+	// make them once, as package variables, as the styles of states are.
 	Gradient       Gradient
 	BorderGradient Gradient
 	// Shadow is cast under the element (or inside it, Inset), and Shadows
-	// after it, each over those before.
-	Shadow  style.Shadow
-	Shadows *style.Shadows
+	// after it, each over those before. A style that sets Shadows sets
+	// all the shadows: merged over another (With), it takes off the
+	// other's Shadow too, so that Shadows: &s.Shadows{} has none, as
+	// CSS's box-shadow: none.
+	Shadow  style.BoxShadow
+	Shadows *[]style.BoxShadow
 	// ClipInset clips the element and what is inside it, its shadows
 	// included, to its box inset by so much on each side, as CSS's
 	// clip-path: inset(): what the clip hides takes no clicks.
@@ -166,7 +190,10 @@ type Style struct {
 	Opacity style.Fraction
 	// Pose moves, scales and turns the element and what is inside it
 	// where it paints, after layout, and where the pointer finds it.
-	Pose style.Pose
+	Pose style.Transform
+	// Transforms are transforms composed in their order, before the
+	// Pose: nil for none (Transforms).
+	Transforms *[]style.Transform
 	// BackfaceHidden hides the element, and takes it from the pointer,
 	// while its Pose turns its back to the viewer, as CSS's
 	// backface-visibility: hidden: the two faces of a card turning over,
@@ -179,7 +206,7 @@ type Style struct {
 	// opens and closes a panel, with a Transition.
 	Collapse bool
 	// Cursor is the pointer's shape over the element.
-	Cursor style.Cursor
+	Cursor style.CursorShape
 	// Blur blurs the element and what is in it by that many DIPs, as an
 	// Enter or Exit crossing through a blur. Its code comes with
 	// transitions': it blurs in apps with a Transition.
@@ -192,17 +219,19 @@ type Style struct {
 	FontSize   float32
 	FontWeight style.Weight
 	Italic     bool
-	TextAlign  style.Align
+	TextAlign  style.Alignment
 	TextColor  style.Color
 	// LineHeight is the height of a line as a multiple of FontSize.
 	LineHeight    float32
 	LetterSpacing float32
 	// MaxLines cuts the text to that many lines, ending it with "…";
-	// NoWrap keeps it on one line per paragraph.
-	MaxLines int
-	NoWrap   bool
+	// NoWrap keeps it on one line per paragraph. SingleLine keeps it on
+	// one line, cut with "…", which a row shrinks to nothing.
+	MaxLines   int
+	NoWrap     bool
+	SingleLine bool
 	// Underline and Strikethrough draw lines along the text, as a link's
-	// on hover: Hover: &ui.Style{Underline: true}.
+	// on hover: s.Hover(s.Underline(true)).
 	Underline, Strikethrough bool
 	// FixedLineHeight is the height of a line in DIPs, whatever the font
 	// size, over LineHeight: rows of text that line up with a grid.
@@ -234,8 +263,8 @@ type Style struct {
 	// behind it, and TextShadow casts a shadow of them (NewTextShadow),
 	// as a caption over a photo: the text of the elements inside takes
 	// them too, unless it sets its own.
-	TextStroke TextStroke
-	TextShadow TextShadow
+	TextStroke textStroke
+	TextShadow textShadow
 	// FontFeatures turns on OpenType features of the font by tag, or sets
 	// them with tag=value, comma separated: "tnum" gives digits of one
 	// width for numbers that change, "liga=0" turns ligatures off. A font
@@ -262,277 +291,60 @@ type Style struct {
 	SelectionColor, CaretColor, PlaceholderColor style.Color
 	// CaretWidth is how wide the caret of text inputs is, in DIPs, 1
 	// when 0: a terminal-like field's block or a thicker caret on a large
-	// font.
+	// font. It is painted on whole device pixels, one at least; a
+	// negative width hides the caret, as a field drawing its own does.
 	CaretWidth float32
 
 	// The styles merged over this one while the element is hovered,
-	// pressed, has the focus, is disabled, checked or invalid (its value
-	// is not valid: Element.Invalid, a Field's Error), in that order.
-	Hover, Pressed, Focused, Disabled, Checked, Invalid *Style
+	// pressed, has the focus, has the focus the keyboard gave it, is
+	// disabled, checked or invalid (its value is not valid:
+	// Element.Invalid, a Field's Error). FocusVisible is CSS's
+	// :focus-visible, Focused its :focus: a ring or a highlight that
+	// shows as Tab reaches the element, but not as a click does.
+	// FocusWithin applies while the element or one inside it has the
+	// focus, as CSS's :focus-within: a field's frame lit while its input
+	// is typed in.
+	//
+	// GroupHover, GroupPressed and GroupFocusWithin apply while the
+	// nearest group around the element (Element.Group) is hovered,
+	// pressed (it or one inside it, as CSS's :active) or has the focus
+	// inside it, as Tailwind's group-hover, group-active and
+	// group-focus-within: a row's actions that show as the row is
+	// hovered, with no binding.
+	//
+	// They merge in this order, each over those before it: GroupFocusWithin,
+	// GroupHover, GroupPressed, FocusWithin, Hover, Pressed, Focused,
+	// FocusVisible, Disabled, Checked, Invalid. An element's own states
+	// win over its group's.
+	//
+	// Merging a style over another merges their states' styles property
+	// by property too, as their own: the s.Hover an app gives a Link
+	// keeps its underline. An empty one, s.Hover(), takes away the
+	// state's style under it, as a widget's.
+	Hover, Pressed, Focused, FocusVisible, Disabled, Checked, Invalid *cstyle
+	FocusWithin, GroupHover, GroupPressed, GroupFocusWithin           *cstyle
 
 	// Transition, a *Transition, animates the changes of the element's
 	// style: of its states', its bindings', the theme's. Enter is the
 	// style merged over this one that the element comes from as it
 	// appears, and Exit the one it goes to as it leaves, with the
-	// Transition.
+	// Transition. They merge as the states' styles do: an empty one
+	// takes a widget's away, as a menu that should not move.
 	Transition  TransitionValue
-	Enter, Exit *Style
+	Enter, Exit *cstyle
+
+	// set marks the units the attributes set (styleattr.Mask).
+	set [sa.MaskWords]uint64
 }
 
-// With returns s with the fields o sets put over its own.
-//
-// (Not inlined: copying the large styles in and out at each call site,
-// as styles of package variables are made, costs more than the call.)
-//
-//go:noinline
-func (s Style) With(o Style) Style {
-	s.merge(&o)
-	return s
-}
+// p returns s as package styleattr takes it.
+func (s *cstyle) p() unsafe.Pointer { return unsafe.Pointer(s) }
 
-// merge puts the fields o sets over those of s: With, without copying
-// the styles, which are large, in and out.
-func (s *Style) merge(o *Style) {
-	if o.Direction != 0 {
-		s.Direction = o.Direction
-	}
-	s.Reverse = s.Reverse || o.Reverse
-	setLen := func(dst *style.Length, v style.Length) {
-		if v != 0 {
-			*dst = v
-		}
-	}
-	setLen(&s.Width, o.Width)
-	setLen(&s.Height, o.Height)
-	setLen(&s.MinWidth, o.MinWidth)
-	setLen(&s.MinHeight, o.MinHeight)
-	setLen(&s.MaxWidth, o.MaxWidth)
-	setLen(&s.MaxHeight, o.MaxHeight)
-	if o.Padding.IsSet() {
-		s.Padding = o.Padding
-	}
-	if o.Margin.IsSet() {
-		s.Margin = o.Margin
-	}
-	setF := func(dst *float32, v float32) {
-		if v != 0 {
-			*dst = v
-		}
-	}
-	setF(&s.Gap, o.Gap)
-	setF(&s.GapX, o.GapX)
-	setF(&s.GapY, o.GapY)
-	s.Wrap = s.Wrap || o.Wrap
-	s.WrapReverse = s.WrapReverse || o.WrapReverse
-	setF(&s.Grow, o.Grow)
-	s.NoShrink = s.NoShrink || o.NoShrink
-	setF(&s.AspectRatio, o.AspectRatio)
-	if o.Align != 0 {
-		s.Align = o.Align
-	}
-	if o.Justify != 0 {
-		s.Justify = o.Justify
-	}
-	if o.AlignSelf != 0 {
-		s.AlignSelf = o.AlignSelf
-	}
-	if o.AlignContent != 0 {
-		s.AlignContent = o.AlignContent
-	}
-	if o.Columns.Len() > 0 {
-		s.Columns = o.Columns
-	}
-	if o.Rows.Len() > 0 {
-		s.Rows = o.Rows
-	}
-	if o.JustifyItems != 0 {
-		s.JustifyItems = o.JustifyItems
-	}
-	if o.JustifySelf != 0 {
-		s.JustifySelf = o.JustifySelf
-	}
-	setI := func(dst *int16, v int16) {
-		if v != 0 {
-			*dst = v
-		}
-	}
-	setI(&s.ColumnStart, o.ColumnStart)
-	setI(&s.RowStart, o.RowStart)
-	setI(&s.ColumnSpan, o.ColumnSpan)
-	setI(&s.RowSpan, o.RowSpan)
-	if o.Position != 0 {
-		s.Position = o.Position
-	}
-	setLen(&s.Top, o.Top)
-	setLen(&s.Right, o.Right)
-	setLen(&s.Bottom, o.Bottom)
-	setLen(&s.Left, o.Left)
-	setLen(&s.Start, o.Start)
-	setLen(&s.End, o.End)
-	if o.Attach != 0 {
-		s.Attach = o.Attach
-	}
-	setI(&s.ZIndex, o.ZIndex)
-	if o.Overflow != 0 {
-		s.Overflow = o.Overflow
-	}
-	if o.SnapAlign != 0 {
-		s.SnapAlign = o.SnapAlign
-	}
-	if o.SnapAlignX != 0 {
-		s.SnapAlignX = o.SnapAlignX
-	}
-	if o.SnapAlignY != 0 {
-		s.SnapAlignY = o.SnapAlignY
-	}
-	s.Invisible = s.Invisible || o.Invisible
-	if o.Background.IsSet() {
-		s.Background = o.Background
-	}
-	setF(&s.BorderWidth, o.BorderWidth)
-	if o.Borders.IsSet() {
-		s.Borders = o.Borders
-	}
-	if o.BorderStyle != 0 {
-		s.BorderStyle = o.BorderStyle
-	}
-	if o.BorderColor.IsSet() {
-		s.BorderColor = o.BorderColor
-	}
-	setF(&s.Radius, o.Radius)
-	if o.Corners.IsSet() {
-		s.Corners = o.Corners
-	}
-	if o.Gradient != nil {
-		s.Gradient = o.Gradient
-	}
-	if o.BorderGradient != nil {
-		s.BorderGradient = o.BorderGradient
-	}
-	if o.Shadow != (style.Shadow{}) {
-		s.Shadow = o.Shadow
-	}
-	if o.Shadows != nil {
-		s.Shadows = o.Shadows
-	}
-	if o.ClipInset.IsSet() {
-		s.ClipInset = o.ClipInset
-	}
-	if _, ok := o.Opacity.Value(); ok {
-		s.Opacity = o.Opacity
-	}
-	if o.Pose != (style.Pose{}) {
-		s.Pose = o.Pose
-	}
-	s.BackfaceHidden = s.BackfaceHidden || o.BackfaceHidden
-	s.Collapse = s.Collapse || o.Collapse
-	setF(&s.Blur, o.Blur)
-	if o.Cursor != 0 {
-		s.Cursor = o.Cursor
-	}
-	if o.Font != "" {
-		s.Font = o.Font
-	}
-	setF(&s.FontSize, o.FontSize)
-	if o.FontWeight != 0 {
-		s.FontWeight = o.FontWeight
-	}
-	s.Italic = s.Italic || o.Italic
-	if o.TextColor.IsSet() {
-		s.TextColor = o.TextColor
-	}
-	setF(&s.LineHeight, o.LineHeight)
-	setF(&s.LetterSpacing, o.LetterSpacing)
-	if o.TextAlign != 0 {
-		s.TextAlign = o.TextAlign
-	}
-	if o.MaxLines != 0 {
-		s.MaxLines = o.MaxLines
-	}
-	s.NoWrap = s.NoWrap || o.NoWrap
-	s.Underline = s.Underline || o.Underline
-	s.Strikethrough = s.Strikethrough || o.Strikethrough
-	s.mergeText(o)
-	if o.Hover != nil {
-		s.Hover = o.Hover
-	}
-	if o.Pressed != nil {
-		s.Pressed = o.Pressed
-	}
-	if o.Focused != nil {
-		s.Focused = o.Focused
-	}
-	if o.Disabled != nil {
-		s.Disabled = o.Disabled
-	}
-	if o.Checked != nil {
-		s.Checked = o.Checked
-	}
-	if o.Invalid != nil {
-		s.Invalid = o.Invalid
-	}
-	if o.Transition != nil {
-		s.Transition = o.Transition
-	}
-	if o.Enter != nil {
-		s.Enter = o.Enter
-	}
-	if o.Exit != nil {
-		s.Exit = o.Exit
-	}
-}
+// has reports whether the attributes set unit u (sa.U…) of s.
+func (s *cstyle) has(u uint) bool { return sa.Has(s.p(), u) }
 
-// mergeText merges the text fields of o past the commonest, apart from
-// merge to keep it short.
-func (s *Style) mergeText(o *Style) {
-	setF := func(dst *float32, v float32) {
-		if v != 0 {
-			*dst = v
-		}
-	}
-	setC := func(dst *style.Color, v style.Color) {
-		if v.IsSet() {
-			*dst = v
-		}
-	}
-	setF(&s.FixedLineHeight, o.FixedLineHeight)
-	if o.WavyUnderline || o.DottedUnderline {
-		s.WavyUnderline, s.DottedUnderline = o.WavyUnderline, o.DottedUnderline
-	}
-	setC(&s.DecorationColor, o.DecorationColor)
-	setF(&s.DecorationThickness, o.DecorationThickness)
-	setF(&s.UnderlineOffset, o.UnderlineOffset)
-	setF(&s.BaselineShift, o.BaselineShift)
-	setC(&s.TextBackground, o.TextBackground)
-	if o.TextStroke != (TextStroke{}) {
-		s.TextStroke = o.TextStroke
-	}
-	if o.TextShadow != (TextShadow{}) {
-		s.TextShadow = o.TextShadow
-	}
-	if o.FontFeatures != "" {
-		s.FontFeatures = o.FontFeatures
-	}
-	setF(&s.TabSize, o.TabSize)
-	s.Balance = s.Balance || o.Balance
-	s.Pretty = s.Pretty || o.Pretty
-	if o.Ellipsis != "" {
-		s.Ellipsis = o.Ellipsis
-	}
-	setC(&s.SelectionColor, o.SelectionColor)
-	setC(&s.CaretColor, o.CaretColor)
-	setC(&s.PlaceholderColor, o.PlaceholderColor)
-	setF(&s.CaretWidth, o.CaretWidth)
-}
-
-// Styles merges styles, each over those before it.
-func Styles(styles ...Style) Style {
-	var s Style
-	for _, o := range styles {
-		s = s.With(o)
-	}
-	return s
-}
+// mergeOwn copies the units o sets but its states over s.
+func (s *cstyle) mergeOwn(o *cstyle) { sa.MergeOwn(s.p(), o.p()) }
 
 // The interaction states of an element, which pick the styles merged over
 // its own.
@@ -548,7 +360,37 @@ const (
 	// stateInvalid is set while the element's value is not valid
 	// (Element.Invalid).
 	stateInvalid
+	// stateFocusWithin is set while the element or one inside it has the
+	// focus (moveWithin).
+	stateFocusWithin
 )
+
+// The states of the group around an element (Element.Group, groups.go),
+// in node.grp, which pick its group styles: as states (node.states), they
+// follow the element's own, shifted by 8.
+const (
+	groupFocusWithin uint8 = 1 << iota
+	groupHover
+	groupPressed
+	// groupStates are the bits above.
+	groupStates = groupFocusWithin | groupHover | groupPressed
+	// groupDep says the node is in its group's list of dependents: its
+	// style has group styles, and a group is around it.
+	groupDep uint8 = 1 << 6
+	// groupIs says the node is a group (Element.Group).
+	groupIs uint8 = 1 << 7
+)
+
+// The states of a node as resolve takes them: its own, and its group's.
+const (
+	stateGroupFocusWithin = uint16(groupFocusWithin) << 8
+	stateGroupHover       = uint16(groupHover) << 8
+	stateGroupPressed     = uint16(groupPressed) << 8
+)
+
+// states returns the states that pick the node's style: its own, and its
+// group's.
+func (n *node) states() uint16 { return uint16(n.state) | uint16(n.grp&groupStates)<<8 }
 
 // styleTable keeps one copy of every distinct style of a window, by id.
 // Id 0 is the empty style.
@@ -558,7 +400,17 @@ const (
 // gave) are swept between frames (sweep), and their slots made again
 // under a new generation, so that an id kept by mistake past its sweep
 // never names another style.
+//
+// Styles are told apart by their bytes (styleLayout), their strings by
+// their text: applying one costs about what the fluent methods of styles
+// before 1.0 did, a compare of memory, where hashing and comparing a
+// style field by field cost more than all else in making an element.
+// Styles equal by == but not by their bytes (+0 and -0) take two ids,
+// which make an element do nothing again (styleDiff).
 type styleTable struct {
+	// serial tells this table from all others, for the ids bundles keep
+	// (bundleID): the low 32 bits of a count.
+	serial uint64
 	// ids finds styles by their hash (Style.hash): it maps a hash to the
 	// last id with it, plus one, and same, by slot, to the id before it
 	// with the same hash, plus one, 0 for none. A map keyed by Style
@@ -566,7 +418,7 @@ type styleTable struct {
 	// into every app.
 	ids  map[uint64]uint32
 	same []uint32
-	list []Style
+	list []cstyle
 	// gens are the generations of the slots; free are the slots swept.
 	gens []uint16
 	free []uint32
@@ -576,13 +428,52 @@ type styleTable struct {
 	// grown counts the styles made since the last sweep, which sweeps
 	// once it passes next.
 	grown, next int
-	// resolved maps a style id, states and a direction to the id of the
+	// resolved maps a style id, states and a direction (resolveKey) to the id of the
 	// style with its states' styles merged over it, its logical sides
 	// made physical.
 	resolved map[uint64]uint32
 	// logical says a style with sides that swap right to left was made.
 	logical bool
+	// joined are the styles of states merged (join), by the two merged,
+	// so that merging the same styles makes the same style, and one id:
+	// a binding giving the same Hover over a widget's restyles nothing.
+	// Sweeps empty it.
+	joined map[[2]*cstyle]*cstyle
+	// states are the styles of states, Enter and Exit the table's styles
+	// point to, by their hash: a style interned points to these, so that
+	// a Hover made anew, as a binding makes it each time it runs, is the
+	// same Hover, and its style the same style. Sweeps keep those of the
+	// styles kept.
+	states map[uint64][]*cstyle
+	// recent are the ids of the styles last interned, plus one, which a
+	// style the same to the byte finds without hashing it: the thousand
+	// rows given one style, or two, each one after the other.
+	recent [4]uint32
+	turn   uint8
+	// pairs are merges (merged), compositions (engine.composeStyle) and
+	// diffs (diff) of two ids, by the two: what a thousand rows each make
+	// again. Sweeps empty it, and a change of the theme's spacing
+	// (composedAt) its compositions.
+	pairs      *[256]stylePair
+	composedAt float32
+	// scratch are styles attributes are decoded into, taken (take) up to
+	// taken.
+	scratch []*cstyle
+	taken   int
 }
+
+// A stylePair is an entry of styleTable.pairs: what op made of a and b,
+// an id or styleDiff's bits, plus one.
+type stylePair struct {
+	a, b, op, id uint32
+}
+
+// The ops of stylePair.
+const (
+	pairMerge uint32 = iota
+	pairCompose
+	pairDiff
+)
 
 // An id's low styleSlotBits are its slot, the rest its generation.
 const (
@@ -593,17 +484,149 @@ const (
 	styleSweepAt = 4096
 )
 
+// styleTables counts the style tables made, for their serial numbers.
+var styleTables atomic.Uint64
+
 func newStyleTable() styleTable {
-	var empty Style
-	return styleTable{ids: map[uint64]uint32{empty.hash(): 1}, same: []uint32{0}, list: []Style{empty},
-		gens: []uint16{0}, pinned: []bool{true}, next: styleSweepAt, resolved: map[uint64]uint32{}}
+	var empty cstyle
+	return styleTable{serial: styleTables.Add(1) & (1<<32 - 1), ids: map[uint64]uint32{empty.hash(): 1}, same: []uint32{0}, list: []cstyle{empty},
+		gens: []uint16{0}, pinned: []bool{true}, next: styleSweepAt, resolved: map[uint64]uint32{}, pairs: new([256]stylePair), composedAt: 1}
+}
+
+// merge copies the units o sets over s, the styles of its states joined
+// into those of s the same each time for the same two (joined).
+func (t *styleTable) merge(s, o *cstyle) { sa.Merge(s.p(), o.p(), t) }
+
+// Join returns the style of a state, o over a, for styleattr.Merge: o
+// where a is nil, empty or o and where o is empty, else the two merged,
+// the same style each time for the same two.
+func (t *styleTable) Join(a, o unsafe.Pointer) unsafe.Pointer {
+	if j, ok := sa.JoinTrivial(a, o); ok {
+		return j
+	}
+	return unsafe.Pointer(t.join((*cstyle)(a), (*cstyle)(o)))
+}
+
+// canonStates points the states of s, its Enter and Exit, to the table's
+// styles equal to them (states).
+func (t *styleTable) canonStates(s *cstyle) {
+	sa.EachState(s.p(), func(at *unsafe.Pointer) {
+		if *at != nil {
+			*at = unsafe.Pointer(t.canonState((*cstyle)(*at)))
+		}
+	})
+}
+
+// canonState returns the table's style of a state equal to *o, made a
+// copy of *o if it has none.
+func (t *styleTable) canonState(o *cstyle) *cstyle {
+	c := *o
+	c.canon()
+	h := c.hash()
+	for _, k := range t.states[h] {
+		if k == o || k.equal(&c) {
+			return k
+		}
+	}
+	k := new(cstyle)
+	*k = c
+	if t.states == nil {
+		t.states = map[uint64][]*cstyle{}
+	}
+	t.states[h] = append(t.states[h], k)
+	return k
+}
+
+// keepState keeps o, the style of a state of a style a sweep keeps, the
+// table's.
+func (t *styleTable) keepState(o *cstyle) {
+	if o == nil {
+		return
+	}
+	h := o.hash()
+	if !slices.Contains(t.states[h], o) {
+		if t.states == nil {
+			t.states = map[uint64][]*cstyle{}
+		}
+		t.states[h] = append(t.states[h], o)
+	}
+}
+
+// join returns o merged over a, the same style each time for the same
+// two.
+func (t *styleTable) join(a, o *cstyle) *cstyle {
+	k := [2]*cstyle{a, o}
+	if m, ok := t.joined[k]; ok {
+		return m
+	}
+	m := new(cstyle)
+	*m = *a
+	m.mergeOwn(o) // a state's style has none of its own
+	if t.joined == nil {
+		t.joined = map[[2]*cstyle]*cstyle{}
+	}
+	t.joined[k] = m
+	return m
+}
+
+// pair returns the entry of pairs for op of a and b, which holds what op
+// made of them when its id is not 0.
+func (t *styleTable) pair(a, b, op uint32) *stylePair {
+	h := (a*0x9e3779b1 ^ b*0x85ebca77 ^ op*0xc2b2ae3d) >> 24
+	p := &t.pairs[h]
+	if p.a != a || p.b != b || p.op != op {
+		*p = stylePair{a: a, b: b, op: op}
+	}
+	return p
+}
+
+// merged returns the id of the style of b merged over that of a, as
+// merge.
+func (t *styleTable) merged(a, b uint32) uint32 {
+	p := t.pair(a, b, pairMerge)
+	if p.id == 0 {
+		m := *t.get(a)
+		t.merge(&m, t.get(b))
+		p.id = t.internp(&m) + 1
+	}
+	return p.id - 1
+}
+
+// diff returns what an element must do again when its style goes from
+// the style of a to that of b (styleDiff).
+func (t *styleTable) diff(a, b uint32) uint32 {
+	p := t.pair(a, b, pairDiff)
+	if p.id == 0 {
+		p.id = styleDiff(t.get(a), t.get(b)) + 1
+	}
+	return p.id - 1
 }
 
 // intern returns the id of s.
-func (t *styleTable) intern(s Style) uint32 {
+func (t *styleTable) intern(s cstyle) uint32 { return t.internp(&s) }
+
+// internp returns the id of *s, which it copies. It may zero the padding
+// of *s (canon).
+func (t *styleTable) internp(s *cstyle) uint32 {
+	for _, r := range t.recent {
+		if r != 0 && sameBytes(s, &t.list[(r-1)&styleSlotMask]) {
+			return r - 1
+		}
+	}
+	id := t.find(s)
+	t.recent[t.turn%uint8(len(t.recent))] = id + 1
+	t.turn++
+	return id
+}
+
+// find returns the id of *s, making one if no style is equal to it. It
+// zeroes the padding of *s (canon).
+func (t *styleTable) find(s *cstyle) uint32 {
+	s.canon()
+	t.canonStates(s)
 	h := s.hash()
 	for i := t.ids[h]; i != 0; i = t.same[(i-1)&styleSlotMask] {
-		if t.list[(i-1)&styleSlotMask] == s {
+		if s.equal(&t.list[(i-1)&styleSlotMask]) {
 			return i - 1
 		}
 	}
@@ -614,15 +637,14 @@ func (t *styleTable) intern(s Style) uint32 {
 	if n := len(t.free); n > 0 {
 		slot := t.free[n-1]
 		t.free = t.free[:n-1]
-		t.gens[slot] = (t.gens[slot] + 1) & styleGenMask
 		id = slot | uint32(t.gens[slot])<<styleSlotBits
-		t.list[slot], t.same[slot], t.pinned[slot] = s, t.ids[h], false
+		t.list[slot], t.same[slot], t.pinned[slot] = *s, t.ids[h], false
 	} else {
 		id = uint32(len(t.list))
 		if id > styleSlotMask {
 			panic("ui: more than 4M distinct styles in a window")
 		}
-		t.list = append(t.list, s)
+		t.list = append(t.list, *s)
 		t.same = append(t.same, t.ids[h])
 		t.gens = append(t.gens, 0)
 		t.pinned = append(t.pinned, false)
@@ -685,7 +707,7 @@ func (t *styleTable) sweep(held func(keep func(id uint32))) {
 		return live[slot] && t.gens[slot] == uint16(id>>styleSlotBits)
 	}
 	for k, r := range t.resolved {
-		if !alive(uint32(k>>9)) || !alive(r) {
+		if !alive(uint32(k>>resolveIDShift)) || !alive(r) {
 			delete(t.resolved, k)
 		}
 	}
@@ -694,17 +716,25 @@ func (t *styleTable) sweep(held func(keep func(id uint32))) {
 		free[slot] = true
 	}
 	clear(t.ids)
+	clear(t.joined)
+	clear(t.states)
+	t.recent = [4]uint32{}
+	clear(t.pairs[:])
 	n := 0
 	for slot := range t.list {
 		switch {
 		case free[slot]:
 			continue
 		case !live[slot]:
-			t.list[slot] = Style{} // drops what it points to
+			t.list[slot] = cstyle{} // drops what it points to
+			// A new generation now, so that ids of it kept (a bundle's,
+			// bundleID) name no style.
+			t.gens[slot] = (t.gens[slot] + 1) & styleGenMask
 			t.free = append(t.free, uint32(slot))
 			continue
 		}
 		n++
+		sa.EachState(t.list[slot].p(), func(at *unsafe.Pointer) { t.keepState((*cstyle)(*at)) })
 		h := t.list[slot].hash()
 		t.same[slot] = t.ids[h]
 		t.ids[h] = uint32(slot) | uint32(t.gens[slot])<<styleSlotBits + 1
@@ -712,60 +742,186 @@ func (t *styleTable) sweep(held func(keep func(id uint32))) {
 	t.grown, t.next = 0, max(styleSweepAt, n)
 }
 
-// hash returns a hash of the fields of s that tell styles apart most
-// often: equal styles hash the same, and the few that differ only in
-// other fields share a hash, which the style table compares them under.
-// Colors hash with what they name: a color of Palette or a pair of
-// LightDark, whose R, G, B and A are not their colors.
-func (s *Style) hash() uint64 {
-	o, _ := s.Opacity.Value()
-	floats := [...]float32{
-		float32(s.Width), float32(s.Height), float32(s.MinWidth), float32(s.MinHeight),
-		s.Padding.Top, s.Padding.Left, s.Gap, s.Grow, float32(s.Top), float32(s.Left),
-		s.BorderWidth, s.Radius, o, s.Pose.X, s.Pose.Y, s.Pose.Scale, s.Pose.Rotate, s.Pose.RotateY,
-		s.FontSize, s.LineHeight,
+// styleWords is the size of a Style in 8-byte words.
+const styleWords = unsafe.Sizeof(cstyle{}) / 8
+
+// styleLayout is where a Style holds its value, from its type: which
+// bytes of a word are padding between fields (canon zeroes them), where
+// its strings are, which compare by their text, and the spans of bytes
+// between them. Pointers and interfaces compare by address, as == takes
+// them.
+var styleLayout = func() (l struct {
+	// pads are the words with padding, and the bits of their fields'.
+	pads []stylePad
+	// strs are the offsets of the strings; spans the bytes between them.
+	strs  []uintptr
+	spans [][2]uintptr
+	// strWords are where the strings' words go in hash's lanes.
+	strWords []styleWord
+}) {
+	if unsafe.Sizeof(cstyle{})%8 != 0 || unsafe.Alignof(cstyle{}) != 8 {
+		panic("ui: Style is not made of whole words")
 	}
-	colors := [...]style.Color{s.Background, s.BorderColor, s.TextColor, s.Shadow.Color}
-	styles := [...]*Style{s.Hover, s.Pressed, s.Focused, s.Disabled, s.Checked, s.Invalid, s.Enter, s.Exit}
-	h := styleHash(14695981039346656037)
-	h.add(uint32(s.Direction) | uint32(s.Align)<<8 | uint32(s.Justify)<<16 | uint32(s.Position)<<24)
-	h.add(uint32(s.AlignSelf) | uint32(s.Overflow)<<8 | uint32(s.Cursor)<<16 | uint32(s.TextAlign)<<24)
-	h.add(uint32(s.FontWeight) | uint32(len(s.Font))<<16)
-	for _, v := range floats {
-		h.add(math.Float32bits(v + 0)) // +0 and -0 alike, as == takes them
-	}
-	for _, c := range colors {
-		h.add(uint32(c.R) | uint32(c.G)<<8 | uint32(c.B)<<16 | uint32(c.A)<<24)
-		if t := c.Token(); t != 0 {
-			h.add(uint32(t))
-		} else if light, dark, ok := c.Pair(); ok {
-			h.add(colorWord(light))
-			h.add(colorWord(dark))
+	var mask [styleWords]uint64
+	var walk func(t reflect.Type, at uintptr)
+	walk = func(t reflect.Type, at uintptr) {
+		switch t.Kind() {
+		case reflect.Struct:
+			for i := range t.NumField() {
+				f := t.Field(i)
+				walk(f.Type, at+f.Offset)
+			}
+			return
+		case reflect.Array:
+			for i := range t.Len() {
+				walk(t.Elem(), at+uintptr(i)*t.Elem().Size())
+			}
+			return
+		case reflect.String:
+			l.strs = append(l.strs, at)
+		case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+			reflect.Float32, reflect.Float64, reflect.Pointer, reflect.Interface, reflect.UnsafePointer:
+		default:
+			panic("ui: a Style holds a " + t.String())
+		}
+		for b := at; b < at+t.Size(); b++ {
+			mask[b/8] |= 0xff << (b % 8 * 8)
 		}
 	}
-	for _, p := range styles {
-		h.add(uint32(uintptr(unsafe.Pointer(p))))
+	walk(reflect.TypeFor[cstyle](), 0)
+	for i, m := range mask {
+		if m != ^uint64(0) {
+			l.pads = append(l.pads, stylePad{uint32(i), m})
+		}
 	}
-	return uint64(h)
+	from := uintptr(0)
+	for _, at := range l.strs {
+		l.spans = append(l.spans, [2]uintptr{from, at})
+		from = at + unsafe.Sizeof("")
+		for w := at / 8; w < from/8; w++ {
+			l.strWords = append(l.strWords, styleWordAt(int(w)))
+		}
+	}
+	l.spans = append(l.spans, [2]uintptr{from, unsafe.Sizeof(cstyle{})})
+	return l
+}()
+
+// A stylePad is a word of a Style with padding: its index, and the bits
+// of the fields in it.
+type stylePad struct {
+	i    uint32
+	keep uint64
 }
 
-// colorWord is a color in a word, for a hash: its R, G, B and A, or which
-// color of Palette it is.
-func colorWord(c style.Color) uint32 {
-	return uint32(c.R) | uint32(c.G)<<8 | uint32(c.B)<<16 | uint32(c.A)<<24 ^ uint32(c.Token())*0x9e3779b1
+// A styleWord is where a word of a Style goes in hash: its lane, and how
+// far later words of the lane turn it.
+type styleWord struct {
+	lane, rot int
 }
 
-// styleHash is FNV-1a over 32-bit words.
-type styleHash uint64
+// styleWordAt returns where word i goes in hash's lanes.
+func styleWordAt(i int) styleWord {
+	steps := (int(styleWords) - 1 - i) / 8 // the lane's words after it
+	return styleWord{i % 8, steps * 7 % 64}
+}
 
-func (h *styleHash) add(v uint32) { *h = (*h ^ styleHash(v)) * 1099511628211 }
+// words returns the words of s.
+func (s *cstyle) words() *[styleWords]uint64 { return (*[styleWords]uint64)(unsafe.Pointer(s)) }
+
+// canon zeroes the padding between the fields of s, which copies of a
+// style made field by field may not have kept zero, so that equal styles
+// have the same bytes, but for the addresses of their strings.
+func (s *cstyle) canon() {
+	w := s.words()
+	for _, p := range styleLayout.pads {
+		w[p.i] &= p.keep
+	}
+}
+
+// sameBytes reports whether a and b are the same to the byte, and so
+// equal.
+func sameBytes(a, b *cstyle) bool {
+	return unsafe.String((*byte)(unsafe.Pointer(a)), unsafe.Sizeof(*a)) ==
+		unsafe.String((*byte)(unsafe.Pointer(b)), unsafe.Sizeof(*b))
+}
+
+// equal reports whether s and o, both canon, are equal: the same bytes
+// but for their strings, which have the same text.
+func (s *cstyle) equal(o *cstyle) bool {
+	if sameBytes(s, o) {
+		return true
+	}
+	a, b := unsafe.Pointer(s), unsafe.Pointer(o)
+	for _, sp := range styleLayout.spans {
+		n := sp[1] - sp[0]
+		if unsafe.String((*byte)(unsafe.Add(a, sp[0])), n) != unsafe.String((*byte)(unsafe.Add(b, sp[0])), n) {
+			return false
+		}
+	}
+	for _, at := range styleLayout.strs {
+		if *(*string)(unsafe.Add(a, at)) != *(*string)(unsafe.Add(b, at)) {
+			return false
+		}
+	}
+	return true
+}
+
+// hash returns a hash of s, canon: of its bytes, and its strings' text
+// in place of their addresses, so that equal styles hash the same.
+//
+// It folds the words into eight lanes, turning each lane as it goes, at
+// a cycle a word, then mixes the lanes; equal styles hash the same, and
+// the table compares those that collide.
+func (s *cstyle) hash() uint64 {
+	w := s.words()
+	var a, b, c, d, e, f, g, h uint64
+	i := 0
+	for ; i+8 <= len(w); i += 8 {
+		a = bits.RotateLeft64(a, 7) ^ w[i]
+		b = bits.RotateLeft64(b, 7) ^ w[i+1]
+		c = bits.RotateLeft64(c, 7) ^ w[i+2]
+		d = bits.RotateLeft64(d, 7) ^ w[i+3]
+		e = bits.RotateLeft64(e, 7) ^ w[i+4]
+		f = bits.RotateLeft64(f, 7) ^ w[i+5]
+		g = bits.RotateLeft64(g, 7) ^ w[i+6]
+		h = bits.RotateLeft64(h, 7) ^ w[i+7]
+	}
+	lanes := [8]uint64{a, b, c, d, e, f, g, h}
+	for ; i < len(w); i++ {
+		lanes[i%8] = bits.RotateLeft64(lanes[i%8], 7) ^ w[i]
+	}
+	// The strings by their text: their words, which fold in as any
+	// other, folded out.
+	for k, at := range styleLayout.strs {
+		p := unsafe.Add(unsafe.Pointer(s), at)
+		for j, sw := range styleLayout.strWords[2*k : 2*k+2] {
+			lanes[sw.lane&7] ^= bits.RotateLeft64(*(*uint64)(unsafe.Add(p, 8*j)), sw.rot)
+		}
+		if str := *(*string)(p); str != "" {
+			lanes[k&7] ^= uint64(len(str)) | uint64(str[0])<<32 | uint64(str[len(str)/2])<<40 | uint64(str[len(str)-1])<<48
+		}
+	}
+	mix := func(x, y uint64) uint64 {
+		hi, lo := bits.Mul64(x^0xa0761d6478bd642f, y^0xe7037ed1a0b428db)
+		return hi ^ lo
+	}
+	return mix(mix(lanes[0], lanes[1])^mix(lanes[2], lanes[3]), mix(lanes[4], lanes[5])^mix(lanes[6], lanes[7]))
+}
+
+// valid reports whether id names a style of the table, not one swept.
+func (t *styleTable) valid(id uint32) bool {
+	slot := id & styleSlotMask
+	// A slot swept takes its next generation as it is.
+	return slot < uint32(len(t.gens)) && uint32(t.gens[slot]) == id>>styleSlotBits
+}
 
 // get returns the style of an id.
-func (t *styleTable) get(id uint32) *Style { return &t.list[id&styleSlotMask] }
+func (t *styleTable) get(id uint32) *cstyle { return &t.list[id&styleSlotMask] }
 
 // radii returns the radii of the element's corners, in DIPs, from the
 // top left clockwise: its Corners', or its Radius for each.
-func (s *Style) radii() [4]float32 {
+func (s *cstyle) radii() [4]float32 {
 	if s.Corners.IsSet() {
 		return s.Corners.Radii()
 	}
@@ -773,28 +929,37 @@ func (s *Style) radii() [4]float32 {
 }
 
 // hasStates reports whether the style changes with any of states.
-func (s *Style) hasStates(states uint8) bool {
-	return states&stateHover != 0 && s.Hover != nil ||
-		states&statePressed != 0 && s.Pressed != nil ||
-		states&(stateFocused|stateFocusVisible) != 0 && s.Focused != nil ||
-		states&stateDisabled != 0 && s.Disabled != nil ||
-		states&stateChecked != 0 && s.Checked != nil ||
-		states&stateInvalid != 0 && s.Invalid != nil
+func (s *cstyle) hasStates(states uint16) bool {
+	return states&uint16(stateHover) != 0 && s.Hover != nil ||
+		states&uint16(statePressed) != 0 && s.Pressed != nil ||
+		states&uint16(stateFocused|stateFocusVisible) != 0 && s.Focused != nil ||
+		states&uint16(stateFocusVisible) != 0 && s.FocusVisible != nil ||
+		states&uint16(stateDisabled) != 0 && s.Disabled != nil ||
+		states&uint16(stateChecked) != 0 && s.Checked != nil ||
+		states&uint16(stateInvalid) != 0 && s.Invalid != nil ||
+		states&^0xff != 0 && s.groupStyled() ||
+		states&uint16(stateFocusWithin) != 0 && s.FocusWithin != nil
+}
+
+// groupStyled reports whether the style has styles of its group's states.
+func (s *cstyle) groupStyled() bool {
+	return s.GroupHover != nil || s.GroupPressed != nil || s.GroupFocusWithin != nil
 }
 
 // logical reports whether the style has sides that swap right to left:
 // logical edges, Start or End.
-func (s *Style) logical() bool {
+func (s *cstyle) logical() bool {
 	return s.Start != 0 || s.End != 0 || s.Padding.IsLogical() || s.Margin.IsLogical() || s.Borders.IsLogical()
 }
 
 // anyLogical reports whether the style or one of its states' has sides
 // that swap right to left.
-func (s *Style) anyLogical() bool {
+func (s *cstyle) anyLogical() bool {
 	if s.logical() {
 		return true
 	}
-	for _, st := range [...]*Style{s.Hover, s.Pressed, s.Focused, s.Disabled, s.Checked, s.Invalid} {
+	for _, st := range [...]*cstyle{s.Hover, s.Pressed, s.Focused, s.FocusVisible, s.Disabled, s.Checked, s.Invalid,
+		s.FocusWithin, s.GroupHover, s.GroupPressed, s.GroupFocusWithin} {
 		if st != nil && st.logical() {
 			return true
 		}
@@ -804,57 +969,73 @@ func (s *Style) anyLogical() bool {
 
 // physical puts the logical sides of s where they go, right to left
 // (rtl) or left to right: Start and End on Left and Right.
-func (s *Style) physical(rtl bool) {
+func (s *cstyle) physical(rtl bool) {
 	s.Padding, s.Margin, s.Borders = s.Padding.Physical(rtl), s.Margin.Physical(rtl), s.Borders.Physical(rtl)
 	start, end := &s.Left, &s.Right
+	su, eu := uint(sa.ULeft), uint(sa.URight)
 	if rtl {
-		start, end = end, start
+		start, end, su, eu = end, start, eu, su
 	}
-	if s.Start != 0 {
+	if s.has(sa.UStart) {
 		*start = s.Start
+		sa.Mark(s.p(), su)
 	}
-	if s.End != 0 {
+	if s.has(sa.UEnd) {
 		*end = s.End
+		sa.Mark(s.p(), eu)
 	}
-	s.Start, s.End = 0, 0
+	sa.Unset(s.p(), sa.UStart)
+	sa.Unset(s.p(), sa.UEnd)
+}
+
+// resolveKey is the key of a resolved style (styleTable.resolved): the
+// style's id over its states, over whether it was resolved right to left.
+const resolveIDShift = 1 + 16
+
+func resolveKey(id uint32, states uint16, rtl bool) uint64 {
+	k := uint64(id)<<resolveIDShift | uint64(states)<<1
+	if rtl {
+		k |= 1
+	}
+	return k
 }
 
 // resolve returns the id of the style of id with the styles of states
 // merged over it, its logical sides put where they go right to left (rtl)
 // or left to right.
-func (t *styleTable) resolve(id uint32, states uint8, rtl bool) uint32 {
+func (t *styleTable) resolve(id uint32, states uint16, rtl bool) uint32 {
 	s := &t.list[id&styleSlotMask]
 	logical := t.logical && s.anyLogical()
 	if (states == 0 || !s.hasStates(states)) && !logical {
 		return id
 	}
-	key := uint64(id)<<9 | uint64(states)
-	if logical && rtl {
-		key |= 1 << 8
-	}
+	key := resolveKey(id, states, logical && rtl)
 	if r, ok := t.resolved[key]; ok {
 		return r
 	}
 	m := *s
-	if states&stateHover != 0 && s.Hover != nil {
-		m.merge(s.Hover)
+	// The group's states first, the element's own over them.
+	for _, st := range [...]struct {
+		on    bool
+		style *cstyle
+	}{
+		{states&stateGroupFocusWithin != 0, s.GroupFocusWithin},
+		{states&stateGroupHover != 0, s.GroupHover},
+		{states&stateGroupPressed != 0, s.GroupPressed},
+		{states&uint16(stateFocusWithin) != 0, s.FocusWithin},
+		{states&uint16(stateHover) != 0, s.Hover},
+		{states&uint16(statePressed) != 0, s.Pressed},
+		{states&uint16(stateFocused) != 0, s.Focused},
+		{states&uint16(stateFocusVisible) != 0, s.FocusVisible},
+		{states&uint16(stateDisabled) != 0, s.Disabled},
+		{states&uint16(stateChecked) != 0, s.Checked},
+		{states&uint16(stateInvalid) != 0, s.Invalid},
+	} {
+		if st.on && st.style != nil {
+			m.mergeOwn(st.style)
+		}
 	}
-	if states&statePressed != 0 && s.Pressed != nil {
-		m.merge(s.Pressed)
-	}
-	if states&stateFocused != 0 && s.Focused != nil {
-		m.merge(s.Focused)
-	}
-	if states&stateDisabled != 0 && s.Disabled != nil {
-		m.merge(s.Disabled)
-	}
-	if states&stateChecked != 0 && s.Checked != nil {
-		m.merge(s.Checked)
-	}
-	if states&stateInvalid != 0 && s.Invalid != nil {
-		m.merge(s.Invalid)
-	}
-	m.Hover, m.Pressed, m.Focused, m.Disabled, m.Checked, m.Invalid = nil, nil, nil, nil, nil, nil
+	sa.DropStates(m.p())
 	if logical {
 		m.physical(rtl)
 	}
@@ -888,7 +1069,7 @@ const (
 
 // growIn returns the share of the room left the element takes in a parent
 // laying out in rows (row) or in a column.
-func (s *Style) growIn(row bool) float32 {
+func (s *cstyle) growIn(row bool) float32 {
 	if row && s.yieldGrow&1 != 0 || !row && s.yieldGrow&2 != 0 {
 		return 0
 	}
@@ -897,7 +1078,7 @@ func (s *Style) growIn(row bool) float32 {
 
 // styleDiff returns what the element must do again when its style goes
 // from a to b.
-func styleDiff(a, b *Style) uint32 {
+func styleDiff(a, b *cstyle) uint32 {
 	if a == b {
 		return 0
 	}
@@ -909,7 +1090,7 @@ func styleDiff(a, b *Style) uint32 {
 		a.Columns != b.Columns || a.Rows != b.Rows || a.JustifyItems != b.JustifyItems ||
 		a.JustifySelf != b.JustifySelf || a.ColumnStart != b.ColumnStart || a.RowStart != b.RowStart ||
 		a.ColumnSpan != b.ColumnSpan || a.RowSpan != b.RowSpan ||
-		a.NoShrink != b.NoShrink || a.Align != b.Align || a.Justify != b.Justify ||
+		a.NoShrink != b.NoShrink || a.Basis != b.Basis || a.Shrink != b.Shrink || a.Align != b.Align || a.Justify != b.Justify ||
 		a.AlignSelf != b.AlignSelf || a.Position != b.Position || a.Top != b.Top ||
 		a.Right != b.Right || a.Bottom != b.Bottom || a.Left != b.Left || a.Overflow != b.Overflow ||
 		a.BorderWidth != b.BorderWidth || a.Collapse != b.Collapse ||
@@ -921,7 +1102,7 @@ func styleDiff(a, b *Style) uint32 {
 	}
 	if a.Font != b.Font || a.FontSize != b.FontSize || a.FontWeight != b.FontWeight ||
 		a.Italic != b.Italic || a.LineHeight != b.LineHeight || a.LetterSpacing != b.LetterSpacing ||
-		a.TextAlign != b.TextAlign || a.MaxLines != b.MaxLines || a.NoWrap != b.NoWrap ||
+		a.TextAlign != b.TextAlign || a.MaxLines != b.MaxLines || a.NoWrap != b.NoWrap || a.SingleLine != b.SingleLine ||
 		a.FixedLineHeight != b.FixedLineHeight || a.FontFeatures != b.FontFeatures || a.TabSize != b.TabSize ||
 		a.Balance != b.Balance || a.Pretty != b.Pretty || a.Ellipsis != b.Ellipsis || a.BaselineShift != b.BaselineShift {
 		d |= dirtyText | dirtyLayout | dirtyPaint | dirtyInherit
@@ -936,8 +1117,8 @@ func styleDiff(a, b *Style) uint32 {
 		d |= dirtyPaint | dirtyInherit
 	}
 	if a.Background != b.Background || a.BorderColor != b.BorderColor || a.Radius != b.Radius ||
-		a.Shadow != b.Shadow || a.Opacity != b.Opacity || a.Cursor != b.Cursor || a.Pose != b.Pose ||
-		a.Corners != b.Corners || a.Gradient != b.Gradient || a.BorderGradient != b.BorderGradient ||
+		a.Shadow != b.Shadow || a.Opacity != b.Opacity || a.Cursor != b.Cursor || a.Pose != b.Pose || a.Transforms != b.Transforms ||
+		a.Corners != b.Corners || !sameValue(a.Gradient, b.Gradient) || !sameValue(a.BorderGradient, b.BorderGradient) ||
 		a.Shadows != b.Shadows || a.ClipInset != b.ClipInset ||
 		a.BackfaceHidden != b.BackfaceHidden || a.Blur != b.Blur || a.BorderStyle != b.BorderStyle ||
 		a.ZIndex != b.ZIndex {
@@ -946,5 +1127,45 @@ func styleDiff(a, b *Style) uint32 {
 	if a.Invisible != b.Invisible {
 		d |= dirtyPaint | dirtyAccess | dirtyInherit
 	}
+	// Units read as set or not, not only by value: an explicit zero
+	// differs from none (s.GapX(0) over Gap, s.Italic(false) over an
+	// ancestor's italics).
+	if masked(a, b, &hasLayout) {
+		d |= dirtyLayout | dirtyPaint
+	}
+	if masked(a, b, &hasText) {
+		d |= dirtyText | dirtyLayout | dirtyPaint | dirtyInherit
+	}
+	if masked(a, b, &hasTextPaint) {
+		d |= dirtyPaint | dirtyInherit
+	}
 	return d
+}
+
+// The units read as set or not: by layout, by the texts inside when
+// shaped, and when painted.
+var (
+	hasLayout    = unitMask(sa.UGapX, sa.UGapY)
+	hasText      = unitMask(sa.UItalic, sa.ULetterSpacing, sa.UNoWrap, sa.UTabSize)
+	hasTextPaint = unitMask(sa.UUnderline, sa.UStrikethrough, sa.UWavyUnderline, sa.UDottedUnderline)
+)
+
+// unitMask returns a mask of the units us.
+func unitMask(us ...uint) (m [sa.MaskWords]uint64) {
+	for _, u := range us {
+		m[u/64] |= 1 << (u % 64)
+	}
+	return m
+}
+
+// masked reports whether a and b differ in which of the units of m they
+// set.
+func masked(a, b *cstyle, m *[sa.MaskWords]uint64) bool {
+	ma, mb := sa.Mask(a.p()), sa.Mask(b.p())
+	for i := range m {
+		if (ma[i]^mb[i])&m[i] != 0 {
+			return true
+		}
+	}
+	return false
 }

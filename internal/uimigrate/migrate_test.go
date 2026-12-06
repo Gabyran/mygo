@@ -73,21 +73,21 @@ func TestFeatures(t *testing.T) {
 	for _, want := range []string{
 		`"github.com/egoist/mygo/style"`, // s is taken in the file
 		`func header(title string) ui.Element`,
-		`ui.Text(title).Style(ui.Style{FontSize: 20, FontWeight: style.Bold})`,
+		`ui.Text(title).Style(style.FontSize(20), style.FontWeight(style.Bold))`,
 		`header(s)`,
 		`ui.Shortcut(ui.Cmd, ui.KeyN, func() {`,
-		`Padding: style.Pad(24, 16, 16, 16)`,
-		`Background: style.Palette.Surface`,
-		`ui.Textf("%d clicks", a.count).Style(ui.Style{TextColor: style.Palette.TextMuted})`,
-		`ui.Text("keyed").Key("k").Style(ui.Style{Width: 120, MinWidth: style.Px(0), Opacity: style.Frac(0.5)})`,
-		`Shadow: style.Shadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: style.RGBA(0, 0, 0, 0.2)}`,
-		`.PassThrough()`,
+		`style.Padding(24, 16, 16, 16)`,
+		`style.Background(style.Palette.Surface)`,
+		`ui.Textf("%d clicks", a.count).Style(style.TextColor(style.Palette.TextMuted))`,
+		`ui.Text("keyed").Key("k").Style(style.Width(120), style.MinWidth(0), style.Radius(0), style.Opacity(0.5))`,
+		`style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: style.RGBA(0, 0, 0, 0.2)})`,
+		`.PassThrough(true)`,
 		`panel.OnPressOutside(func() {`,
 		`panel.OverlayShortcut(0, ui.KeyEscape, func() {`,
-		`MaxLines: 1, AlignSelf: style.End, Cursor: style.CursorPointer`,
-		`ui.Button("+").Style(ui.Style{Width: 44}).OnClick(func() {`,
+		`style.SingleLine(true), style.AlignSelf(style.End), style.Cursor(style.CursorPointer)`,
+		`ui.Button("+").Style(style.Width(44)).OnClick(func() {`,
 		`ui.ScrollView().Children(func() {`,
-		`ui.ProgressBar(0.5).Style(ui.Style{Width: style.Fill})`,
+		`ui.ProgressBar(0.5).Style(style.Width(style.Fill))`,
 		`ui.View(func() {`,
 		`c := ui.Current()`,
 		`var red = style.Hex("#f00")`,
@@ -99,12 +99,11 @@ func TestFeatures(t *testing.T) {
 	}
 	notes := strings.Join(got.Notes, "\n")
 	for _, want := range []string{
-		"a Radius of 0 sets nothing",
 		"this handler changes a.count",
 		"Clicked() is gone: run the code in .OnClick(func() { … }) (left as it is",
 		"ui.TextInput takes a signal in 1.0, not a pointer: keep a.draft",
 		"Hovered() is gone",
-		".Background is a field of ui.Style now",
+		".Background is an attribute now",
 		"this loop runs once",
 		"ui.Local is gone",
 		"ui.Handle is gone",
@@ -236,7 +235,7 @@ func TestStylesElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := string(got.Source)
-	for _, want := range []string{"SelectionColor: red", "ui.SplitButton(\"Save\").Style(ui.Style{Gap: 4})", "func() {}).Gap(4)"} {
+	for _, want := range []string{"s.SelectionColor(red)", "ui.SplitButton(\"Save\").Style(s.Gap(4))", "func() {}).Gap(4)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
@@ -257,8 +256,8 @@ func TestChanges(t *testing.T) {
 	}
 	out, notes := string(got.Source), strings.Join(got.Notes, "\n")
 	for _, want := range []string{
-		`ui.TextInput(nil).Placeholder("Name").Focus()`, // the input's methods first
-		`ui.Box().AnimatePose(s.Pose{X: 4}, ui.Smooth)`, // no Fade
+		`ui.TextInput(nil).Placeholder("Name").Focus()`,      // the input's methods first
+		`ui.Box().AnimatePose(s.Transform{X: 4}, ui.Smooth)`, // no Fade
 		`t.Tab().Children(`,
 		`ui.TabsBase(nil)`,
 		`ui.Box().ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center})`,
@@ -271,7 +270,7 @@ func TestChanges(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		".Opacity(a.opacity) became a field of a ui.Style made once",
+		".Opacity(a.opacity) became an attribute of a style made once",
 		"style.Pose has no Fade",
 		"ui.List takes the items and a key in 1.0",
 		"ui.Breadcrumbs takes a function in 1.0",
@@ -285,8 +284,8 @@ func TestChanges(t *testing.T) {
 		"c.WindowActive() returns a ui.Reader[bool]",
 		"c.After(d, fn) runs fn then",
 		"c.AnimationFrame is gone",
-		"stripes are Style's Gradient",
-		"ClipInset is a field of ui.Style",
+		"stripes are a gradient in 1.0",
+		"ClipInset is an attribute now",
 		"ui.Transform is ui.Matrix in 1.0, whose zero value collapses the plane",
 		"ui.Placement places popovers and menus in 1.0",
 		"ui.Selector is a reactive selector in 1.0",
@@ -300,5 +299,167 @@ func TestChanges(t *testing.T) {
 		if strings.Contains(out, wrong) {
 			t.Errorf("%s in:\n%s", wrong, out)
 		}
+	}
+}
+
+// TestOtherCode migrates ui under another name, leaves code that is not
+// MyGo's ui as it is, and knows the functions of the package's other
+// files: what before 1.0 the migration to value elements checked.
+func TestOtherCode(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		want      []string
+		notes     []string
+	}{
+		{
+			name: "renamed import",
+			src: "package app\n\nimport native \"github.com/egoist/mygo/ui\"\n\nfunc view(c *native.Context, v *bool) {\n" +
+				"\tnative.Column(c).Padding(16).Children(func() {\n\t\te := native.Text(c, \"Hello\")\n\t\tif e.Valid() {\n\t\t\te.Focus()\n\t\t}\n" +
+				"\t\tnative.Button(c, \"Menu\").ContextMenu(func(m *native.Menu) { m.Item(\"Open\") })\n\t})\n}\n",
+			want: []string{
+				"func view(v *bool) {",
+				"native.Column().Style(s.Padding(16)).Children(func() {",
+				`e := native.Text("Hello")`,
+				"if e.Valid() {",
+				`native.Button("Menu").ContextMenu(func(m *native.Menu) { m.Item("Open") })`,
+			},
+		},
+		{
+			name: "another ui",
+			src:  "package app\n\nimport ui \"example.org/other/ui\"\n\nfunc render(c *ui.Context) *ui.Element { return ui.Column(c).Padding(4) }\n",
+		},
+		{
+			name: "other builders",
+			src: "package app\n\nimport \"github.com/egoist/mygo/ui\"\n\ntype Other interface{ Children(func()) }\n\n" +
+				"func render(c *ui.Context, foreign Other) {\n\tforeign.Children(func() { println(\"foreign\") })\n\tui.Column(c).Children(func() { ui.Text(c, \"UI\") })\n}\n",
+			want: []string{`foreign.Children(func() { println("foreign") })`, `ui.Column().Children(func() { ui.Text("UI") })`},
+		},
+		{
+			name: "keys",
+			src:  "package app\n\nimport \"github.com/egoist/mygo/ui\"\n\nfunc view(c *ui.Context, v *ui.Signal[bool]) {\n\tui.Checkbox(c.Key(\"done\"), v, \"Done\").Disabled(false)\n\tif c != nil {\n\t\tprintln(\"context\")\n\t}\n}\n",
+			want: []string{`ui.Checkbox(v, "Done").Key("done").Disabled(false)`, "c := ui.Current()", "if c != nil {"},
+		},
+		{
+			// Polling is left as it was, with what to do instead.
+			name: "polling",
+			src: "package app\n\nimport \"github.com/egoist/mygo/ui\"\n\ntype app struct{ checked *ui.Signal[bool] }\n\n" +
+				"func (a *app) view(c *ui.Context) {\n\tif ui.Checkbox(c, a.checked, \"Field\").Changed() {\n\t\ta.save()\n\t}\n}\n\nfunc (a *app) save() {}\n",
+			want:  []string{`if ui.Checkbox(a.checked, "Field").Changed() {`, "a.save()"},
+			notes: []string{"Changed() is gone"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := File("app.go", []byte(tc.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tc.want) == 0 && (got.Changed || string(got.Source) != tc.src || len(got.Notes) != 0) {
+				t.Fatalf("changed:\n%s\n%q", got.Source, got.Notes)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(string(got.Source), want) {
+					t.Errorf("missing %s in:\n%s", want, got.Source)
+				}
+			}
+			notes := strings.Join(got.Notes, "\n")
+			for _, want := range tc.notes {
+				if !strings.Contains(notes, want) {
+					t.Errorf("missing note %q in:\n%s", want, notes)
+				}
+			}
+			again, err := File("app.go", got.Source)
+			if err != nil || again.Changed || strings.Join(again.Notes, "\n") != notes {
+				t.Errorf("a second migration changed it (%v):\n%s\n%q", err, again.Source, again.Notes)
+			}
+		})
+	}
+	// A function of another file that took the context loses it at its
+	// calls in this one.
+	got, err := Files(map[string][]byte{
+		"a.go": []byte("package app\n\nimport \"github.com/egoist/mygo/ui\"\n\nfunc header(c *ui.Context, title string) ui.Element { return ui.Text(c, title).Bold() }\n"),
+		"b.go": []byte("package app\n\nimport \"github.com/egoist/mygo/ui\"\n\nfunc view(c *ui.Context) { header(c, \"x\").Padding(4) }\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := string(got["b.go"].Source); !strings.Contains(b, `func view() { header("x").Style(s.Padding(4)) }`) {
+		t.Errorf("b.go:\n%s", b)
+	}
+	if a := string(got["a.go"].Source); !strings.Contains(a, "func header(title string) ui.Element {") {
+		t.Errorf("a.go:\n%s", a)
+	}
+}
+
+// TestFlowOverState points only at the if, for and switch whose way may
+// change while the view lives: over state (a pointer, a receiver's
+// field, a package's variable, a local made of those, ui's queries), not
+// over a plain parameter, a constant or a literal.
+func TestFlowOverState(t *testing.T) {
+	src := []byte(`package p
+
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+)
+
+const wide = true
+
+var shown = true
+
+type app struct{ open bool }
+
+func row(c *ui.Context, name string, done bool, n int, tags []string, open *bool) {
+	if done {
+		ui.Text(c, "done")
+	}
+	if n > 2 && wide {
+		ui.Text(c, "many")
+	}
+	if strings.HasPrefix(name, "a") {
+		ui.Text(c, "a")
+	}
+	for _, t := range tags {
+		ui.Text(c, t)
+	}
+	for i := 0; i < n; i++ {
+		ui.Text(c, "x")
+	}
+	upper := strings.ToUpper(name)
+	switch upper {
+	case "A":
+		ui.Text(c, "A")
+	}
+	if *open {
+		ui.Text(c, "open")
+	}
+	if shown {
+		ui.Text(c, "shown")
+	}
+}
+
+func (a *app) view(c *ui.Context) {
+	open := a.open
+	if open {
+		ui.Text(c, "panel")
+	}
+	if a.open {
+		ui.Text(c, "panel")
+	}
+}
+`)
+	got, err := File("p.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flagged []string
+	for _, n := range got.Notes {
+		if strings.Contains(n, "runs once, as the view is made") {
+			flagged = append(flagged, strings.SplitN(n, ":", 2)[0])
+		}
+	}
+	// *open, shown, and a.open twice, at their lines once migrated.
+	if want := []string{"36", "40", "48", "52"}; strings.Join(flagged, " ") != strings.Join(want, " ") {
+		t.Errorf("flagged lines %v, want %v:\n%s", flagged, want, got.Source)
 	}
 }

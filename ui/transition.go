@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/scene"
+	sa "github.com/egoist/mygo/internal/styleattr"
 	"github.com/egoist/mygo/style"
 )
 
@@ -17,11 +18,11 @@ import (
 // binding or a component, and the window draws frames only while one
 // moves.
 //
-//	button := ui.Style{
-//		Background: s.Palette.Surface,
-//		Hover:      &ui.Style{Background: s.Palette.SurfaceHover, Pose: s.Pose{Y: -1}},
-//		Transition: &ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}},
-//	}
+//	button := s.Of(
+//		s.Background(s.Palette.Surface),
+//		s.Hover(s.Background(s.Palette.SurfaceHover), s.Y(-1)),
+//		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}}),
+//	)
 //
 // With none of its properties set, it animates every one that paints:
 // Colors (background, border and text colors), Opacity, Radius (and
@@ -51,7 +52,7 @@ type Transition struct {
 	// the other follows the layout at once, as a panel springing open
 	// while the split view holding it is dragged taller.
 	Width, Height bool
-	// ClipInset animates Style.ClipInset, as a wipe revealing the
+	// ClipInset animates s.ClipInset, as a wipe revealing the
 	// element: between insets both in DIPs or both in percent, or to or
 	// from none.
 	ClipInset bool
@@ -74,6 +75,14 @@ type Transition struct {
 	// Enter once they are gone, so that its parent shows one at a time,
 	// as a panel finishing leaving before the next appears.
 	AfterExits bool
+	// Flip, for the panel of an overlay attached to an element (AttachTo,
+	// Popover, a menu), mirrors the X and XPercent of its Enter and Exit
+	// poses where the layout put it on the other side of its anchor from
+	// the one asked for (left and right), and their Y and YPercent the
+	// other way (above and below), from the frame it appears: a menu asked
+	// below its button, coming down from Y: -8, comes up from 8 where it
+	// opens above it, and goes as it came.
+	Flip bool
 	// Match gives the element an identity it shares with another, as a
 	// photo's thumbnail in a grid and the photo in its detail view: an
 	// element with a Match appearing where one with an equal Match
@@ -92,7 +101,7 @@ type Transition struct {
 	ScaleContent bool
 }
 
-// TransitionValue is what Style.Transition takes: a *Transition. It is
+// TransitionValue is what Animate takes: a *Transition. It is
 // an interface so that apps whose styles have no transition do not link
 // the code that animates: it comes with the first *Transition an app
 // makes.
@@ -103,7 +112,7 @@ type TransitionValue interface {
 func (t *Transition) motion() motionEngine { return motionCode{} }
 
 // transitionOf returns the transition of s, nil for none.
-func transitionOf(s *Style) *Transition {
+func transitionOf(s *cstyle) *Transition {
 	t, _ := s.Transition.(*Transition)
 	return t
 }
@@ -115,7 +124,7 @@ func transitionOf(s *Style) *Transition {
 type motionEngine interface {
 	// restyled animates what the change of id's style from a to b
 	// changed.
-	restyled(e *engine, id nodeID, a, b *Style)
+	restyled(e *engine, id nodeID, a, b *cstyle)
 	// tick moves the tracks to now, before a frame lays out and paints.
 	tick(e *engine, now time.Time)
 	// theme animates the colors of the theme old to the window's.
@@ -132,12 +141,15 @@ type motionEngine interface {
 	leaveLayer(e *engine, l *layer) bool
 	// fadeWith returns a style fading in and out as one with s comes and
 	// goes, if it does.
-	fadeWith(s *Style) (Style, bool)
-	// blur paints id at (x, y) blurred, as its Style.Blur says, and
+	fadeWith(s *cstyle) (style.Attr, bool)
+	// blur paints id at (x, y) blurred, as its s.Blur says, and
 	// reports whether it did.
 	blur(p *Painter, id nodeID, x, y float32) bool
 	// revive brings back id, leaving: a row whose key came back.
 	revive(e *engine, id nodeID)
+	// placed mirrors the Enter of the panel of l, laid out for the first
+	// time, where the layout flipped it (Transition.Flip).
+	placed(e *engine, l *layer)
 	// matrix is matrixOf for id, which has a motion state: moved by its
 	// Draggable and its Position track, scaled by its Size track.
 	matrix(e *engine, id nodeID, r Rect) (scene.Affine, bool)
@@ -146,10 +158,10 @@ type motionEngine interface {
 // motionCode is the motionEngine.
 type motionCode struct{}
 
-func (motionCode) restyled(e *engine, id nodeID, a, b *Style) { e.transition(id, a, b) }
-func (motionCode) tick(e *engine, now time.Time)              { e.tick(now) }
-func (motionCode) theme(e *engine, old *Theme)                { e.themeTransition(old) }
-func (motionCode) glide(e *engine, id nodeID, dx, dy float32) { e.glide(id, dx, dy) }
+func (motionCode) restyled(e *engine, id nodeID, a, b *cstyle) { e.transition(id, a, b) }
+func (motionCode) tick(e *engine, now time.Time)               { e.tick(now) }
+func (motionCode) theme(e *engine, old *Theme)                 { e.themeTransition(old) }
+func (motionCode) glide(e *engine, id nodeID, dx, dy float32)  { e.glide(id, dx, dy) }
 func (motionCode) slide(e *engine, id nodeID, dx, dy float32, a Animation) {
 	e.slide(id, dx, dy, a)
 }
@@ -161,18 +173,19 @@ func (motionCode) leaveLayer(e *engine, l *layer) bool { return e.leaveLayer(l) 
 
 func (motionCode) blur(p *Painter, id nodeID, x, y float32) bool { return p.paintBlur(id, x, y) }
 func (motionCode) revive(e *engine, id nodeID)                   { e.revive(id) }
+func (motionCode) placed(e *engine, l *layer)                    { e.flipEnter(l) }
 
 func (motionCode) matrix(e *engine, id nodeID, r Rect) (scene.Affine, bool) {
 	return e.movingMatrix(id, r)
 }
 
-func (motionCode) fadeWith(s *Style) (Style, bool) {
+func (motionCode) fadeWith(s *cstyle) (style.Attr, bool) {
 	tr := transitionOf(s)
 	if tr == nil || s.Enter == nil && s.Exit == nil {
-		return Style{}, false
+		return style.Attr{}, false
 	}
-	fade := &Style{Opacity: style.Frac(0)}
-	return Style{Transition: &Transition{Opacity: true, Animation: tr.Animation}, Enter: fade, Exit: fade}, true
+	fade := style.Opacity(0)
+	return style.Of(Animate(&Transition{Opacity: true, Animation: tr.Animation}), style.Enter(fade), style.Exit(fade)), true
 }
 
 // The properties a transition animates, each a track of the node.
@@ -189,8 +202,11 @@ const (
 	propShadows
 	propClip
 	propPose
-	// propBlur is Style.Blur, propCollapse how much of its room an
-	// element takes as it collapses (Style.Collapse).
+	// propTransforms is how far the list of Transforms is from what it
+	// showed to its own, from 0 to 1 (motionState.transforms).
+	propTransforms
+	// propBlur is s.Blur, propCollapse how much of its room an
+	// element takes as it collapses (s.Collapse).
 	propBlur
 	propCollapse
 	propPosition
@@ -224,10 +240,10 @@ func (t *Transition) props() uint16 {
 		p |= 1 << propClip
 	}
 	if t.Pose {
-		p |= 1 << propPose
+		p |= 1<<propPose | 1<<propTransforms
 	}
 	if p == 0 && !t.Position && !t.Size && !t.Width && !t.Height {
-		p = 1<<propBackground | 1<<propBorder | 1<<propText | 1<<propOpacity | 1<<propRadius | 1<<propShadow | 1<<propShadows | 1<<propClip | 1<<propPose
+		p = 1<<propBackground | 1<<propBorder | 1<<propText | 1<<propOpacity | 1<<propRadius | 1<<propShadow | 1<<propShadows | 1<<propClip | 1<<propPose | 1<<propTransforms
 	}
 	if t.Position {
 		p |= 1 << propPosition
@@ -242,7 +258,7 @@ func (t *Transition) props() uint16 {
 // moves reports whether a property moves things, which the desktop asking
 // for less motion changes at once.
 func moves(prop int) bool {
-	return prop == propPose || prop == propPosition || prop == propSize || prop == propCollapse
+	return prop == propPose || prop == propTransforms || prop == propPosition || prop == propSize || prop == propCollapse
 }
 
 // motionState is what a node shows while its tracks move.
@@ -255,7 +271,7 @@ type motionState struct {
 	tracks [propCount]*track
 	// style is what the node paints: its resolved style, with the values
 	// of the tracks in place of what they animate.
-	style Style
+	style cstyle
 	// dx, dy is how far a Position track has the node from its place,
 	// w, h the size a Size track gives it.
 	dx, dy, w, h float32
@@ -263,10 +279,12 @@ type motionState struct {
 	// Collapse track has the node take, from 0 to 1, and cw, ch the part
 	// of its box that then shows, as last laid out.
 	collapse, cw, ch float32
+	// sizedAt is the time of the frame its Size track came to rest in.
+	sizedAt time.Time
 	// held says the node waits, unseen, for its siblings to leave before
 	// it comes in (Transition.AfterExits), from from.
 	held bool
-	from Style
+	from cstyle
 	// blur is the layer the node renders into to show blurred: an
 	// *effectState, whose type apps without effects lack.
 	blur any
@@ -283,11 +301,17 @@ type motionState struct {
 	// shadows are the Shadows a propShadows track goes between, their
 	// colors resolved, and what it shows.
 	shadows *shadowMix
+	// transforms are the Transforms a propTransforms track goes between,
+	// and what it shows.
+	transforms *transformMix
+	// live is the node's paint-time Pose and Opacity (live.go), which go
+	// over what it shows, nil for none.
+	live *liveValues
 }
 
 // shadowMix is a list of shadows on its way to another.
 type shadowMix struct {
-	from, to, shown style.Shadows
+	from, to, shown []style.BoxShadow
 }
 
 // movingRef is a node whose tracks move.
@@ -297,9 +321,10 @@ type movingRef struct {
 }
 
 // paintStyle returns the style id paints: its resolved style, or what its
-// tracks show of it while they move.
-func (e *engine) paintStyle(id nodeID) *Style {
-	if e.n(id).flags&flagMoving != 0 {
+// tracks show of it while they move, or with its paint-time values
+// (live.go).
+func (e *engine) paintStyle(id nodeID) *cstyle {
+	if n := e.n(id); n.flags&flagMoving != 0 || n.live {
 		return &e.ext[id].motion.style
 	}
 	return e.style(id)
@@ -314,17 +339,20 @@ func (e *engine) matrixOf(id nodeID, r Rect) (scene.Affine, bool) {
 			return e.motion.matrix(e, id, r)
 		}
 	}
-	st := e.style(id)
-	if st.Pose == (style.Pose{}) {
+	st := e.paintStyle(id)
+	if !st.posed() {
 		return scene.Affine{}, false
 	}
-	return e.poseOf(id, &st.Pose, r, 0, 0)
+	return e.poseOf(id, st, r, 0, 0)
 }
 
 // movingMatrix is matrixOf for id, which has a motion state.
 func (e *engine) movingMatrix(id nodeID, r Rect) (scene.Affine, bool) {
 	n := e.n(id)
 	m := e.ext[id].motion
+	if ms, _ := m.match.(*matchState); ms != nil && ms.lead != nil && n.flags&flagMoving != 0 && e.alive(ms.leadRef.id, ms.leadRef.gen) {
+		return e.followMatrix(id, ms, r)
+	}
 	st := e.paintStyle(id)
 	var dx, dy float32
 	var scaled bool
@@ -336,13 +364,17 @@ func (e *engine) movingMatrix(id nodeID, r Rect) (scene.Affine, bool) {
 		if t := m.tracks[propSize]; t != nil && n.w > 0 && n.h > 0 && (m.w != n.w || m.h != n.h) {
 			if tr := transitionOf(e.style(id)); tr != nil && tr.ScaleContent {
 				scaled = true
+			} else if m.match != nil && e.leaves(id) {
+				// Flying on in what leaves around it, which lays out no
+				// more: scaled to the size it shows.
+				scaled = true
 			}
 		}
 	}
-	if st.Pose == (style.Pose{}) && dx == 0 && dy == 0 && !scaled {
+	if !st.posed() && dx == 0 && dy == 0 && !scaled {
 		return scene.Affine{}, false
 	}
-	a, ok := e.poseOf(id, &st.Pose, r, dx, dy)
+	a, ok := e.poseOf(id, st, r, dx, dy)
 	if scaled {
 		// Its size shown by scaling it from its corner.
 		s := scene.Translation(r.X, r.Y).Mul(scene.Scaling(m.w/r.W, m.h/r.H)).Mul(scene.Translation(-r.X, -r.Y))
@@ -355,9 +387,27 @@ func (e *engine) movingMatrix(id nodeID, r Rect) (scene.Affine, bool) {
 	return a, ok
 }
 
-// poseOf returns pose, of id whose box in the window is r, moved by
+// poseOf returns the pose of st, of id whose box in the window is r,
+// moved by (dx, dy) more, as poseMatrix does, after its Transforms.
+func (e *engine) poseOf(id nodeID, st *cstyle, r Rect, dx, dy float32) (scene.Affine, bool) {
+	m, ok := e.pose(id, &st.Pose, r, dx, dy)
+	if st.Transforms == nil {
+		return m, ok
+	}
+	if tc := transformsLinked.Load(); tc != nil {
+		if l, has := tc.matrix(st, r); has {
+			if ok {
+				return m.Mul(l), true
+			}
+			return l, true
+		}
+	}
+	return m, ok
+}
+
+// pose returns pose, of id whose box in the window is r, moved by
 // (dx, dy) more, as poseMatrix does.
-func (e *engine) poseOf(id nodeID, pose *style.Pose, r Rect, dx, dy float32) (scene.Affine, bool) {
+func (e *engine) pose(id nodeID, pose *style.Transform, r Rect, dx, dy float32) (scene.Affine, bool) {
 	if e.n(id).parent == 0 && id != e.root && (pose.Scale != 0 && pose.Scale != 1 || pose.Rotate != 0) {
 		// The panel of an attached layer grows from its anchor
 		// (AttachedPlacement), unless its style says otherwise.
@@ -375,6 +425,15 @@ func (e *engine) poseOf(id nodeID, pose *style.Pose, r Rect, dx, dy float32) (sc
 // unpose maps p, a point of the window, to where it is under the poses of
 // id and its ancestors: in the boxes the layout gave them.
 func (e *engine) unpose(id nodeID, p Point) Point {
+	p, _ = e.unposed(id, p)
+	return p
+}
+
+// unposed is unpose, and whether every pose on the way has an inverse:
+// a pose that collapses its element, as a scale of 0 does, shows nothing
+// a point could be under.
+func (e *engine) unposed(id nodeID, p Point) (Point, bool) {
+	ok := true
 	var chain [32]nodeID
 	k := 0
 	for a := id; a != 0 && k < len(chain); a = e.n(a).parent {
@@ -382,23 +441,28 @@ func (e *engine) unpose(id nodeID, p Point) Point {
 			chain[k] = a
 			k++
 		}
+		if e.n(a).lifted {
+			break // flying, out of the poses around it
+		}
 	}
 	for i := k - 1; i >= 0; i-- {
 		a := chain[i]
-		m, ok := e.matrixOf(a, e.absRect(a))
-		if !ok {
+		m, posed := e.matrixOf(a, e.absRect(a))
+		if !posed {
 			continue
 		}
-		if inv, ok := m.Inverse(); ok {
+		if inv, has := m.Inverse(); has {
 			p.X, p.Y = inv.Point(p.X, p.Y)
+		} else {
+			ok = false
 		}
 	}
-	return p
+	return p, ok
 }
 
 // values returns what a style shows of a property, as numbers a track
 // moves: colors premultiplied, from 0 to 1, in the theme.
-func (e *engine) values(prop int, s *Style, buf *[maxChannels]float64, oklab bool) []float64 {
+func (e *engine) values(prop int, s *cstyle, buf *[maxChannels]float64, oklab bool) []float64 {
 	color := func(c style.Color, out []float64) {
 		premultiplied(e.theme.Resolve(c), out, oklab)
 	}
@@ -480,7 +544,7 @@ func colorOf(v []float64, oklab bool) style.Color {
 
 // show puts what the tracks of m show into its style, over the resolved
 // style st.
-func (m *motionState) show(st *Style) {
+func (m *motionState) show(st *cstyle) {
 	m.style = *st
 	s := &m.style
 	for prop, t := range m.tracks {
@@ -516,8 +580,13 @@ func (m *motionState) show(st *Style) {
 				sm.shown = mixShadows(sm.shown[:0], sm.from, sm.to, float32(v[0]))
 				s.Shadows = &sm.shown
 			}
+		case propTransforms:
+			if tm, tc := m.transforms, transformsLinked.Load(); tm != nil && tc != nil {
+				tm.shown = tc.mix(tm.shown[:0], tm.from, tm.to, float32(v[0]))
+				s.Transforms = &tm.shown
+			}
 		case propShadow:
-			s.Shadow = style.Shadow{X: float32(v[0]), Y: float32(v[1]), Blur: max(float32(v[2]), 0), Spread: float32(v[3]), Color: colorOf(v[4:8], t.oklab), Inset: st.Shadow.Inset}
+			s.Shadow = style.BoxShadow{X: float32(v[0]), Y: float32(v[1]), Blur: max(float32(v[2]), 0), Spread: float32(v[3]), Color: colorOf(v[4:8], t.oklab), Inset: st.Shadow.Inset}
 		case propBlur:
 			s.Blur = max(float32(v[0]), 0)
 		case propCollapse:
@@ -553,8 +622,14 @@ func (m *motionState) show(st *Style) {
 			m.collapse = 0
 		}
 	}
+	if m.live != nil {
+		m.live.show(s)
+	}
 	if m.held {
 		s.Opacity = style.Frac(0)
+	}
+	if ms, ok := m.match.(*matchState); ok {
+		ms.adjust(s, m)
 	}
 }
 
@@ -571,7 +646,7 @@ func (e *engine) motionOf(id nodeID) *motionState {
 // change from a to b changed, as b's Transition says, from what they
 // showed. It runs as the style changes, between frames or as one lays
 // out, and only starts tracks, which the frames then move.
-func (e *engine) transition(id nodeID, a, b *Style) {
+func (e *engine) transition(id nodeID, a, b *cstyle) {
 	n := e.n(id)
 	tr := transitionOf(b)
 	moving := n.flags&flagMoving != 0
@@ -589,7 +664,8 @@ func (e *engine) transition(id nodeID, a, b *Style) {
 		}
 		if b.Enter != nil && n.flags&flagEntering == 0 && e.enters(id) {
 			n.flags |= flagEntering
-			from := b.With(*b.Enter)
+			from := *b
+			from.mergeOwn(b.Enter)
 			if tr.AfterExits && e.siblingsLeave(id) {
 				// Unseen where the layout puts it, until they left.
 				m := e.motionOf(id)
@@ -597,7 +673,7 @@ func (e *engine) transition(id nodeID, a, b *Style) {
 				e.startMoving(id, m)
 				return
 			}
-			e.animate(id, &from, b, tr)
+			e.animate(id, &from, b, tr.presence())
 		} else if moving {
 			e.animate(id, nil, b, tr)
 		}
@@ -615,12 +691,12 @@ func (e *engine) transition(id nodeID, a, b *Style) {
 // animate heads the tracks of id for what b shows, from what they show,
 // or from what a shows for those that do not move; a nil a moves only the
 // tracks moving already.
-func (e *engine) animate(id nodeID, a, b *Style, tr *Transition) {
+func (e *engine) animate(id nodeID, a, b *cstyle, tr *Transition) {
 	e.animateWith(id, a, b, tr, tr.Animation)
 }
 
 // animateWith animates as animate does, with anim.
-func (e *engine) animateWith(id nodeID, a, b *Style, tr *Transition, anim Animation) {
+func (e *engine) animateWith(id nodeID, a, b *cstyle, tr *Transition, anim Animation) {
 	if e.themed {
 		// Colors resolve in the theme the element shows in (Themed).
 		saved := e.theme
@@ -641,6 +717,12 @@ func (e *engine) animateWith(id nodeID, a, b *Style, tr *Transition, anim Animat
 		}
 		if prop == propShadows {
 			if e.animateShadows(id, &m, a, b, anim, now) {
+				started = true
+			}
+			continue
+		}
+		if prop == propTransforms {
+			if tc := transformsLinked.Load(); tc != nil && tc.animate(e, id, &m, a, b, anim, now) {
 				started = true
 			}
 			continue
@@ -669,10 +751,10 @@ func (e *engine) animateWith(id nodeID, a, b *Style, tr *Transition, anim Animat
 			if a == nil {
 				continue
 			}
+			// A shadow coming or going comes from or goes to none: a
+			// transparent shadow at no offset, as the shadows of a list
+			// do.
 			from := e.values(prop, a, &fbuf, oklab)
-			if prop == propShadow {
-				shadowEnds(from, to, a.Shadow, b.Shadow)
-			}
 			if prop == propClip {
 				if m == nil {
 					m = e.motionOf(id)
@@ -691,9 +773,6 @@ func (e *engine) animateWith(id nodeID, a, b *Style, tr *Transition, anim Animat
 			t = &track{oklab: oklab}
 			t.jump(from, now)
 			m.tracks[prop] = t
-		} else if prop == propShadow && b.Shadow == (style.Shadow{}) {
-			// Going away: to no shadow where it is.
-			copy(tbuf[:4], t.value[:4])
 		}
 		if moves(prop) && e.reduceMotion {
 			t.jump(to, now)
@@ -714,7 +793,7 @@ func (e *engine) animateWith(id nodeID, a, b *Style, tr *Transition, anim Animat
 // clipMixes reports whether a ClipInset track can go from a's, or from
 // where the track m has is, to b's: both in DIPs or both in percent, or
 // one of them none.
-func clipMixes(a, b *Style, m *motionState) bool {
+func clipMixes(a, b *cstyle, m *motionState) bool {
 	if !b.ClipInset.IsSet() {
 		return true
 	}
@@ -731,14 +810,14 @@ func clipMixes(a, b *Style, m *motionState) bool {
 // longer with transparent shadows at no offset. Lists with an inner
 // shadow where the other has an outer one change at once. It reports
 // whether they move.
-func (e *engine) animateShadows(id nodeID, mp **motionState, a, b *Style, anim Animation, now time.Time) bool {
+func (e *engine) animateShadows(id nodeID, mp **motionState, a, b *cstyle, anim Animation, now time.Time) bool {
 	m := *mp
 	var t *track
 	if m != nil {
 		t = m.tracks[propShadows]
 	}
 	to := e.resolvedShadows(nil, b.Shadows)
-	var from style.Shadows
+	var from []style.BoxShadow
 	switch {
 	case t != nil && m.shadows != nil:
 		if slices.Equal(to, m.shadows.to) {
@@ -773,7 +852,7 @@ func (e *engine) animateShadows(id nodeID, mp **motionState, a, b *Style, anim A
 
 // resolvedShadows appends the shadows of l, their colors in the theme,
 // to buf.
-func (e *engine) resolvedShadows(buf style.Shadows, l *style.Shadows) style.Shadows {
+func (e *engine) resolvedShadows(buf []style.BoxShadow, l *[]style.BoxShadow) []style.BoxShadow {
 	if l == nil {
 		return buf
 	}
@@ -786,7 +865,7 @@ func (e *engine) resolvedShadows(buf style.Shadows, l *style.Shadows) style.Shad
 
 // shadowsMix reports whether the lists a and b mix: no shadow is inner in
 // one and outer in the other.
-func shadowsMix(a, b style.Shadows) bool {
+func shadowsMix(a, b []style.BoxShadow) bool {
 	for i := range min(len(a), len(b)) {
 		if a[i].Inset != b[i].Inset {
 			return false
@@ -796,9 +875,9 @@ func shadowsMix(a, b style.Shadows) bool {
 }
 
 // mixShadows appends the shadows k of the way from a to b to buf.
-func mixShadows(buf, a, b style.Shadows, k float32) style.Shadows {
+func mixShadows(buf, a, b []style.BoxShadow, k float32) []style.BoxShadow {
 	for i := range max(len(a), len(b)) {
-		var x, y style.Shadow
+		var x, y style.BoxShadow
 		if i < len(a) {
 			x = a[i]
 		}
@@ -806,12 +885,12 @@ func mixShadows(buf, a, b style.Shadows, k float32) style.Shadows {
 			y = b[i]
 		}
 		if i >= len(a) {
-			x = style.Shadow{Color: style.Transparent, Inset: y.Inset}
+			x = style.BoxShadow{Color: style.Transparent, Inset: y.Inset}
 		}
 		if i >= len(b) {
-			y = style.Shadow{Color: style.Transparent, Inset: x.Inset}
+			y = style.BoxShadow{Color: style.Transparent, Inset: x.Inset}
 		}
-		buf = append(buf, style.Shadow{
+		buf = append(buf, style.BoxShadow{
 			X: lerp(x.X, y.X, k), Y: lerp(x.Y, y.Y, k), Blur: max(lerp(x.Blur, y.Blur, k), 0), Spread: lerp(x.Spread, y.Spread, k),
 			Color: mixColor(x.Color, y.Color, k), Inset: y.Inset,
 		})
@@ -834,17 +913,6 @@ func mixColor(a, b style.Color, k float32) style.Color {
 		v[i] = va[i] + (vb[i]-va[i])*float64(k)
 	}
 	return colorOf(v[:], false)
-}
-
-// shadowEnds gives a shadow coming or going the place and size of the
-// other end, transparent: it fades in place rather than growing.
-func shadowEnds(from, to []float64, a, b style.Shadow) {
-	if a == (style.Shadow{}) {
-		copy(from[:4], to[:4])
-	}
-	if b == (style.Shadow{}) {
-		copy(to[:4], from[:4])
-	}
 }
 
 func equal(a, b []float64) bool {
@@ -883,10 +951,16 @@ func (e *engine) stopMotion(id nodeID) {
 	content, drag, scroll := m.tracks[propContent], m.tracks[propDrag], m.tracks[propScroll]
 	m.tracks = [propCount]*track{}
 	m.tracks[propContent], m.tracks[propDrag], m.tracks[propScroll] = content, drag, scroll
-	m.held = false
+	if m.held {
+		m.held = false
+		defer e.heldShows()
+	}
 	n.flags &^= flagEntering | flagCollapsing
 	if content == nil && drag == nil && scroll == nil {
 		n.flags &^= flagMoving
+		if n.live {
+			e.relive(e, id, e.style(id))
+		}
 	} else {
 		m.show(e.style(id))
 	}
@@ -903,7 +977,13 @@ func (e *engine) relayout(id nodeID) {
 	n.dirty |= dirtyLayout
 	e.mark(id, dirtyPaint)
 	for p := n.parent; p != 0; p = e.n(p).parent {
-		e.n(p).dirty |= dirtyLayout << 16
+		pn := e.n(p)
+		pn.dirty |= dirtyLayout << 16
+		if pn.flags&flagVirtual != 0 {
+			// In a row of a virtual list, which places its rows by their
+			// heights: it places them again, measured as they show.
+			e.mark(p, dirtyWindow)
+		}
 	}
 }
 
@@ -915,8 +995,15 @@ func (e *engine) tick(now time.Time) {
 		return
 	}
 	list := e.moving
-	e.moving = nil
+	e.moving, e.spareMoving = e.spareMoving[:0], nil
 	var done []nodeID
+	// glides are the Draggable elements going to rest that tell where
+	// they show (DraggableOptions.Shown, OnSettle), with whether they
+	// came to rest.
+	var glides []dragGlide
+	shows := false
+	// moved says a track moved what shows, as a pose or a fade.
+	moved := false
 	for _, r := range list {
 		n := e.n(r.id)
 		if n.gen != r.gen || n.flags&(flagRemoved|flagMoving) != flagMoving {
@@ -925,23 +1012,42 @@ func (e *engine) tick(now time.Time) {
 		m := e.ext[r.id].motion
 		size := false
 		rest := true
+		glide := m.drag != nil && m.drag.moved != nil && m.tracks[propDrag] != nil
 		if m.held {
 			if e.siblingsLeave(r.id) {
 				e.moving = append(e.moving, r)
 				continue
 			}
-			// They left: it comes in.
-			m.held = false
-			if tr := transitionOf(e.style(r.id)); tr != nil {
-				from := m.from
-				e.animate(r.id, &from, e.style(r.id), tr)
+			e.comeIn(r.id, m)
+			shows = true
+		}
+		ms, _ := m.match.(*matchState)
+		if ms != nil {
+			// How far it flew, or the element it goes with did.
+			for _, k := range [2]*track{ms.k, leadK(ms)} {
+				if k != nil {
+					k.advance(now)
+				}
 			}
 		}
+		// In a layer, which takes its pose and opacity, what is inside
+		// it paints the same while those alone move (repose).
+		shown := e.layered(r.id)
 		for prop, t := range m.tracks {
 			if t == nil {
 				continue
 			}
+			if prop != propPose && prop != propTransforms && prop != propOpacity && prop != propPosition && prop != propDrag {
+				shown = false
+			}
 			t.advance(now)
+			if (prop == propPosition || prop == propSize) && ms != nil && ms.landing() && t.near(0.25) {
+				// Flown, it arrives with its look, its box within a hair
+				// of its own: the rest of a spring settling would move it
+				// by less than a pixel, which its text shows a pixel at a
+				// time.
+				t.moving = false
+			}
 			if prop == propSize || prop == propCollapse {
 				size = true
 			}
@@ -956,15 +1062,30 @@ func (e *engine) tick(now time.Time) {
 					// gone, would not put it.
 					m.drag.x, m.drag.y = float32(t.value[0]), float32(t.value[1])
 				}
+				if prop == propSize {
+					// At its size, which the next layout, finding the
+					// track gone, would otherwise take for a change from
+					// the size laid out last; what it holds goes there
+					// with it (glide).
+					n.w, n.h = float32(t.value[0]), float32(t.value[1])
+					m.sizedAt = now
+				}
 				m.tracks[prop] = nil
 			} else {
 				rest = false
 			}
 		}
 		m.show(e.style(r.id))
-		ms, _ := m.match.(*matchState)
-		if ms != nil && !ms.start && m.tracks[propSize] == nil && m.tracks[propPosition] == nil {
-			m.match = nil
+		moved = true
+		if glide {
+			glides = append(glides, dragGlide{m.drag, m.tracks[propDrag] == nil})
+		}
+		if ms != nil && !ms.start {
+			if !e.stepMatch(r.id, ms, now) {
+				rest = false
+			} else if ms.lead == nil && !ms.hold && m.tracks[propSize] == nil && m.tracks[propPosition] == nil {
+				e.endMatch(r.id, m, ms)
+			}
 		}
 		if ms != nil && ms.start {
 			// Its Position and Size tracks start as it is laid out.
@@ -975,7 +1096,11 @@ func (e *engine) tick(now time.Time) {
 				cm.rest()
 			}
 		}
-		e.markTree(r.id, dirtyPaint)
+		if shown {
+			e.mark(r.id, dirtyRedraw)
+		} else {
+			e.markTree(r.id, dirtyPaint)
+		}
 		if size {
 			e.relayout(r.id)
 		}
@@ -988,9 +1113,38 @@ func (e *engine) tick(now time.Time) {
 		}
 		e.moving = append(e.moving, r)
 	}
+	if moved {
+		// What follows boxes as they show, as web views and InView, looks
+		// again, as at a change of a pose or an opacity.
+		e.moved++
+	}
+	e.spareMoving = list[:0]
 	for _, id := range done {
 		e.finishExit(id)
 	}
+	if len(done) > 0 {
+		// Those held for the nodes that just left come in as they go.
+		for _, r := range e.moving {
+			if m := e.ext[r.id].motion; m.held && e.n(r.id).gen == r.gen && !e.siblingsLeave(r.id) {
+				e.comeIn(r.id, m)
+				shows = true
+			}
+		}
+	}
+	if shows {
+		e.heldShows()
+	}
+	// After the tracks moved: what they tell may move others.
+	for _, g := range glides {
+		g.d.tell(e, g.rest)
+	}
+}
+
+// dragGlide is a Draggable element going to rest in a frame, and whether
+// it came to rest (engine.tick).
+type dragGlide struct {
+	d    *dragOffset
+	rest bool
 }
 
 // enters reports whether id, being made, comes in with its Enter: when
@@ -1008,8 +1162,20 @@ func (e *engine) enters(id nodeID) bool {
 		// A layer's root: its panel.
 		return true
 	}
+	if e.n(p).flags&flagVirtual != 0 {
+		// A row of a virtual list: of an item that came, not scrolled
+		// into view.
+		v, ok := e.ext[p].virt.(interface{ rowsEnter() bool })
+		return ok && v.rowsEnter()
+	}
 	if e.n(p).laid {
 		return true
+	}
+	if l := e.n(p).parent; l != 0 && e.n(l).flags&flagVirtual != 0 && e.n(l).laid {
+		// A row of a list that was there, made as its items changed: its
+		// row is scaffolding, not interface, made with it.
+		v, ok := e.ext[l].virt.(interface{ rowsEnter() bool })
+		return ok && v.rowsEnter()
 	}
 	if e.n(p).parent == 0 {
 		for _, l := range e.layers {
@@ -1037,6 +1203,13 @@ func (e *engine) leave(id nodeID) bool {
 		return true
 	}
 	if e.startExit(id) {
+		if t, _ := e.matches.(*matchTable); t != nil {
+			// What flies inside it from here goes with what came from it.
+			e.claimLeaving(t, id)
+		}
+		return true
+	}
+	if e.matches != nil && e.holdForMatch(id) {
 		return true
 	}
 	e.remove(id)
@@ -1079,6 +1252,48 @@ func (e *engine) wouldExit(id nodeID) bool {
 	return x == nil || x.motion == nil || !x.motion.held
 }
 
+// comeIn brings id, held while its siblings left, in from its Enter.
+func (e *engine) comeIn(id nodeID, m *motionState) {
+	m.held = false
+	if tr := transitionOf(e.style(id)); tr != nil {
+		from := m.from
+		e.animate(id, &from, e.style(id), tr.presence())
+	}
+}
+
+// heldFocus is the focus given to an element held back (AfterExits).
+type heldFocus struct {
+	el   Element
+	gen  uint32
+	opts []FocusOptions
+}
+
+// heldIn reports whether id, or an element around it, is held back
+// unseen while its siblings leave (AfterExits).
+func (e *engine) heldIn(id nodeID) bool {
+	for ; id != 0; id = e.n(id).parent {
+		if x := e.ext[id]; x != nil && x.motion != nil && x.motion.held {
+			return true
+		}
+	}
+	return false
+}
+
+// heldShows gives the focus given to an element held back to it, once it
+// shows.
+func (e *engine) heldShows() {
+	f := e.focusAfter
+	if f == nil {
+		return
+	}
+	if id := f.el.node(); !e.alive(id, f.gen) {
+		e.focusAfter = nil
+	} else if !e.heldIn(id) {
+		e.focusAfter = nil
+		f.el.Focus(f.opts...)
+	}
+}
+
 // startExit sends id to its Exit, if it has one and was shown, and
 // reports whether it goes there: it takes no room, input or focus from
 // then on (but the room it collapses from), and goes once its tracks come
@@ -1098,14 +1313,26 @@ func (e *engine) startExit(id nodeID) bool {
 	exit := *st.Exit
 	if p := e.flowParent(id); p != 0 {
 		if x := e.ext[p]; x != nil && x.childExit != nil {
-			// Where its parent sends the children leaving now.
-			exit = x.childExit()
+			// Where its parent sends the children leaving now, if
+			// anywhere: an empty style leaves them to their own.
+			if to := x.childExit(); to.set != ([sa.MaskWords]uint64{}) {
+				exit = to
+			}
 		}
 	}
-	to := e.styles.intern(st.With(exit))
+	if tr.Flip {
+		exit.setPose(e.flipPose(id, exit.Pose))
+	}
+	if e.reduceMotion {
+		// Without motion it fades where it is, as an Enter comes.
+		exit.setPose(st.Pose)
+	}
+	m := *st
+	m.mergeOwn(&exit)
+	to := e.styles.internp(&m)
 	n.flags |= flagExiting
 	n.rstyle = to
-	e.animateWith(id, st, e.styles.get(to), tr, tr.exitAnimation())
+	e.animateWith(id, st, e.styles.get(to), tr.presence(), tr.exitAnimation())
 	n = e.n(id)
 	if n.flags&flagMoving == 0 {
 		n.flags &^= flagExiting
@@ -1116,6 +1343,90 @@ func (e *engine) startExit(id nodeID) bool {
 		e.mark(n.parent, dirtyLayout|dirtyPaint|dirtyAccess)
 	}
 	return true
+}
+
+// flipPose returns p mirrored where the layout put the attached panel id
+// on the other side of its anchor from the one asked for (Flip).
+func (e *engine) flipPose(id nodeID, p style.Transform) style.Transform {
+	for _, l := range e.layers {
+		if l.root != id {
+			continue
+		}
+		across, down := l.flipped()
+		if across {
+			p.X, p.XPercent = -p.X, -p.XPercent
+		}
+		if down {
+			p.Y, p.YPercent = -p.Y, -p.YPercent
+		}
+		break
+	}
+	return p
+}
+
+// flipEnter mirrors the Enter of the panel of l, coming in as it is laid
+// out for the first time, where the layout flipped it (Flip): its pose
+// goes from the other side of where it rests, as it was.
+func (e *engine) flipEnter(l *layer) {
+	id := l.root
+	tr := transitionOf(e.style(id))
+	x := e.ext[id]
+	if tr == nil || !tr.Flip || e.n(id).flags&flagEntering == 0 || x == nil || x.motion == nil {
+		return
+	}
+	// Laid out more than once in its first frame: only what changed.
+	across, down := l.flipped()
+	across, down = across != l.mirrored[0], down != l.mirrored[1]
+	if !across && !down {
+		return
+	}
+	l.mirrored[0], l.mirrored[1] = l.mirrored[0] != across, l.mirrored[1] != down
+	m := x.motion
+	if m.held {
+		// It comes in later, from the other side of where it rests.
+		rest, f := e.style(id).Pose, &m.from.Pose
+		if across {
+			f.X, f.XPercent = 2*rest.X-f.X, 2*rest.XPercent-f.XPercent
+		}
+		if down {
+			f.Y, f.YPercent = 2*rest.Y-f.Y, 2*rest.YPercent-f.YPercent
+		}
+		return
+	}
+	t := m.tracks[propPose]
+	if t == nil {
+		return
+	}
+	g := *t.goal()
+	mirror := func(c int) {
+		t.value[c] = 2*g[c] - t.value[c]
+		t.from[c] = 2*g[c] - t.from[c]
+		t.target[c] = 2*g[c] - t.target[c]
+		t.velocity[c] = -t.velocity[c]
+	}
+	if across {
+		mirror(0) // X
+		mirror(2) // XPercent
+	}
+	if down {
+		mirror(1) // Y
+		mirror(3) // YPercent
+	}
+	m.show(e.style(id))
+	e.mark(id, dirtyPaint)
+}
+
+// presence returns t animating also what paints that it does not name:
+// an Enter or an Exit plays all it says, whatever t names for the other
+// changes, as a Transition of Colors coming in from an Enter's pose.
+func (t *Transition) presence() *Transition {
+	if t.Colors && t.Opacity && t.Radius && t.Shadow && t.ClipInset && t.Pose ||
+		!t.Colors && !t.Opacity && !t.Radius && !t.Shadow && !t.ClipInset && !t.Pose && !t.Position && !t.Size && !t.Width && !t.Height {
+		return t
+	}
+	p := *t
+	p.Colors, p.Opacity, p.Radius, p.Shadow, p.ClipInset, p.Pose = true, true, true, true, true, true
+	return &p
 }
 
 // exitAnimation returns how the Exit goes: as the other changes, or as
@@ -1196,7 +1507,7 @@ func (e *engine) revive(id nodeID) {
 		e.mark(n.parent, dirtyLayout|dirtyPaint|dirtyAccess)
 		return
 	}
-	r := e.styles.resolve(n.style, n.state, e.styles.logical && e.rtlAt(id))
+	r := e.styles.resolve(n.style, n.states(), e.styles.logical && e.rtlAt(id))
 	n.rstyle = r
 	st := e.styles.get(r)
 	if tr := transitionOf(st); tr != nil && n.flags&flagMoving != 0 {
@@ -1316,7 +1627,7 @@ func (e *engine) themeTransition(old *Theme) {
 }
 
 // hasTokens reports whether s has colors of the theme.
-func (s *Style) hasTokens() bool {
+func (s *cstyle) hasTokens() bool {
 	return themed(s.Background) || themed(s.BorderColor) || themed(s.TextColor) || themed(s.Shadow.Color)
 }
 
@@ -1328,7 +1639,14 @@ func (t *Tester) Animating() bool {
 }
 
 // FrameRequested reports whether the window asked for a frame after its
-// last one: while something moves, and never at rest.
+// last one, or has functions posted (Context.Post) waiting to run: while
+// something moves, and never at rest. A timer (Context.After, a
+// tooltip's delay, a toast's time) asks for no frame until it is due, so
+// a window waiting only for one is at rest and FrameRequested is false:
+// Timers and NextTimer tell of those. Nor does it count frames: for a
+// budget of frames, compare Stats().Frames before and after, which counts
+// the frames that laid out or painted something (a frame with nothing to
+// do counts none).
 func (t *Tester) FrameRequested() bool { return t.h.asked || t.h.pending() }
 
 // SetReduceMotion says whether the desktop asks for less motion, as
@@ -1346,6 +1664,14 @@ func (e *engine) glide(id nodeID, dx, dy float32) {
 	tr := transitionOf(e.style(id))
 	if tr == nil || tr.props()&(1<<propPosition) == 0 {
 		return
+	}
+	for p := e.n(id).parent; p != 0; p = e.n(p).parent {
+		if x := e.ext[p]; x != nil && x.motion != nil && (x.motion.tracks[propSize] != nil && e.n(p).flags&flagMoving != 0 || x.motion.sizedAt.Equal(e.now)) {
+			// What an ancestor resizing on its way moves goes with it,
+			// as in each of its sizes: its own place is where that
+			// takes it.
+			return
+		}
 	}
 	e.slide(id, dx, dy, tr.Animation)
 }
@@ -1404,6 +1730,8 @@ func (e *engine) sized(id nodeID, w, h float32) (float32, float32) {
 		if t != nil {
 			// On its way from the other's box.
 			t.to([]float64{float64(w), float64(h)}, tr.Animation, e.clock())
+			ms := m.match.(*matchState)
+			ms.w1, ms.h1 = w, h
 			if tr.ScaleContent || m.match.(*matchState).morphs || !t.moving && !t.pending {
 				return w, h
 			}
@@ -1464,19 +1792,23 @@ func (t *track) pin(width, height bool, w, h float32) {
 }
 
 // unposeAt maps p into the box r of id, the way the pose of id moved what
-// it paints, for a point already mapped under its ancestors' poses.
-func (e *engine) unposeAt(id nodeID, r Rect, p Point) Point {
+// it paints, for a point already mapped under its ancestors' poses, and
+// reports whether the pose shows anything p could be on: one without an
+// inverse, as one past the viewer, shows nothing.
+func (e *engine) unposeAt(id nodeID, r Rect, p Point) (Point, bool) {
 	if e.n(id).flags&(flagMoving|flagPosed) == 0 {
-		return p
+		return p, true
 	}
 	m, ok := e.matrixOf(id, r)
 	if !ok {
-		return p
+		return p, true
 	}
-	if inv, ok := m.Inverse(); ok {
-		p.X, p.Y = inv.Point(p.X, p.Y)
+	inv, ok := m.Inverse()
+	if !ok {
+		return p, false
 	}
-	return p
+	p.X, p.Y = inv.Point(p.X, p.Y)
+	return p, true
 }
 
 // DisableAnimations has the changes made until the next frame go to
@@ -1495,34 +1827,31 @@ func (c *Context) DisableAnimations() {
 // (DisableAnimations), for what moves a value of its own.
 func (c *Context) Instant() bool { return c.e.instant }
 
-// ChildExit sends the children leaving the element to v rather than to
-// their own Exit: those with an Exit, as they go. For where the way out
-// is only known as they go, as a wizard's page going the way of the step
-// that sent it away; children already on their way go on as they went.
+// ChildExit sends the children leaving the element to the attributes
+// given rather than to their own Exit: those with an Exit, as they go.
+// For where the way out is only known as they go, as a wizard's page
+// going the way of the step that sent it away; children already on their
+// way go on as they went. s.Dynamic gives attributes read as a child
+// leaves; none leave the children to their own Exit.
 //
-//	ui.Box().ChildExit(func() ui.Style {
-//		return ui.Style{Opacity: s.Frac(0), Pose: s.Pose{X: -40 * dir.Get()}}
-//	})
-func (el Element) ChildExit[V StyleValue](v V) Element {
+//	ui.Box().ChildExit(s.Dynamic(func() s.Attr {
+//		return s.Of(s.Opacity(0), s.X(-40*dir.Get()))
+//	}))
+func (el Element) ChildExit(attrs ...style.Attr) Element {
 	id := el.node()
 	if id == 0 {
 		return el
 	}
-	var get func() Style
-	switch x := any(v).(type) {
-	case Style:
-		get = func() Style { return x }
-	case func() Style:
-		get = func() Style { return Untrack(x) }
-	case *Signal[Style]:
-		get = x.Peek
-	case *Memo[Style]:
-		get = x.Peek
-	default:
-		if read, ok := asyncRead(x).(func() Style); ok {
-			get = func() Style { return Untrack(read) }
-		}
+	list := slices.Clone(attrs)
+	t := &el.c.e.styles
+	el.c.e.x(id).childExit = func() cstyle {
+		return Untrack(func() cstyle {
+			var m cstyle
+			for i := range list {
+				t.decodeAll(&m, list[i])
+			}
+			return m
+		})
 	}
-	el.c.e.x(id).childExit = get
 	return el
 }

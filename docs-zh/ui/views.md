@@ -3,7 +3,7 @@
 视图是一个创建元素的 Go 函数。它在窗口打开时**只运行一次**，创建的元素与窗口同在。之后的变化都绑定到信号上：信号变化时，读取它的属性重新运行并设置各自的元素，MyGo 只布局和绘制它们改变的部分。
 
 ```go
-var list = ui.Style{Width: s.Fill, Padding: s.Pad(16), Gap: 8}
+var list = s.Of(s.Width(s.Fill), s.Padding(16), s.Gap(8))
 
 // todos is a component: a plain function making elements.
 func todos() {
@@ -38,10 +38,10 @@ mygo.NewWindow(mygo.WindowOptions{Title: "To-dos", Content: ui.View(todos)})
 
 ## 元素
 
-`ui.Box`、`ui.Column`、`ui.Row`、`ui.Text` 和每个控件都会创建一个元素，并把它放进当前的父元素：正在运行其 `Children` 函数的元素，或视图开始时窗口的根元素。`Children` 立即运行它的函数，且只运行一次：
+`ui.Box`、`ui.Column`、`ui.Row`、`ui.Text` 和每个控件都会创建一个元素，并把它放进当前的父元素：正在运行其 `Children` 函数的元素，或视图开始时窗口的根元素。`Children` 立即运行它的函数，且只运行一次，并把创建的元素加在元素已有的内容之后：调用两次时，第二次的元素跟在第一次的后面；在自带内容的控件上（如 `ui.Button("Save")`），它们跟在标签之后（要完全自己创建按钮的内容，就给它一个空标签）：
 
 ```go
-ui.Row().Style(ui.Style{Gap: 8}).Children(func() {
+ui.Row().Style(s.Gap(8)).Children(func() {
 	ui.Text("Name")
 	ui.TextInput(name)
 })
@@ -51,8 +51,8 @@ ui.Row().Style(ui.Style{Gap: 8}).Children(func() {
 
 ```go
 func field(label string, value *ui.Signal[string]) {
-	ui.Column().Style(ui.Style{Gap: 4}).Children(func() {
-		ui.Text(label).Style(ui.Style{FontSize: 12, TextColor: s.Palette.TextMuted})
+	ui.Column().Style(s.Gap(4)).Children(func() {
+		ui.Text(label).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		ui.TextInput(value).Label(label)
 	})
 }
@@ -100,6 +100,24 @@ func settingsPane(st *Settings) {
 }
 ```
 
+普通 Go 值形式的状态，例如结构体、记录的切片，或整个替换的服务器回复，放在 **store** 中。`Update` 把值当作草稿（draft）来编辑，之后 store 只唤醒变化部分的读取者；`Select` 像 memo 一样从中派生一个值：
+
+```go
+type Todo struct {
+	ID    int
+	Title string
+	Done  bool
+}
+
+type Model struct{ Todos []Todo }
+
+st := ui.NewStore(Model{})
+st.Update(func(m *Model) { m.Todos = append(m.Todos, Todo{ID: 1, Title: "Milk"}) })
+ui.Textf("%d to do", st.Select(func(m *Model) int { return len(m.Todos) }))
+```
+
+store 如何判断什么变化了，以及 `ui.ForStore` 如何在 store 上保留它的行，见 [Store](data.md#store)。
+
 `ui.NewMemo` 从信号派生一个值，并保留到这些信号变化为止。它在第一次读取时计算，memo 的读取者只在它的值变化时才被唤醒：
 
 ```go
@@ -134,15 +152,15 @@ ui.Button("Send").Disabled(func() bool { return draft.Get() == "" })
 
 绑定只跟随它上次运行时读取过的信号，因此根据 `c` 读取 `a` 或 `b` 的函数，跟随它实际读取的那一个。其中某个信号变化时，绑定重新运行，并把新值与上次的值比较：值不变就什么都不改；值变了则只标记它影响的部分，如重新塑形一段文本或重新绘制一个元素。
 
-样式也以同样的方式绑定：`Style` 接受一个 `ui.Style` 或给出它的函数，逐个字段比较，因此颜色变化只会重绘：
+样式也以同样的方式绑定：属性接受一个值或给出它的函数，每个一个绑定，因此颜色变化只会重绘；`s.Dynamic` 由再次运行的 Go 给出属性：
 
 ```go
-ui.Box().Style(func() ui.Style {
+ui.Box().Style(s.Dynamic(func() s.Attr {
 	if online.Get() {
-		return dot.With(ui.Style{Background: s.Palette.Success})
+		return s.Of(dot, s.Background(s.Palette.Success))
 	}
 	return dot
-})
+}))
 ```
 
 ## 读取一次，还是跟随
@@ -181,7 +199,18 @@ ui.For(files, func(f File) string { return f.Path }, func(f File) {
 })
 ```
 
-键不变而条目变了的行会重新创建。要只更改显示条目某一部分的内容，把这部分放在单独的信号中，如待办事项的 `Done`，再让行绑定它：
+行接受的是条目的值，因此键不变而条目变了的行会重新创建：按 `==` 判断是否变化，`==` 不能比较的条目（如包含切片的结构体）用 `reflect.DeepEqual`，因此与之前相等的条目保留它的行。**`ui.ForStore`** 则保留行：它的行接受条目的 **store**，就像 Solid 2 中带键函数的 `For` 把条目作为访问器（accessor）传入一样，只要键不变就跟随各自的条目。只运行读取了变化部分的绑定，行内的焦点、光标或滚动位置也保持不变。`Select` 读取条目的一部分：
+
+```go
+ui.ForStore(todos, func(t Todo) int { return t.ID }, func(t *ui.Store[Todo]) {
+	ui.Row().Children(func() {
+		ui.Text(t.Select(func(t *Todo) string { return t.Title }))
+		ui.TextInput(ui.NewSignal("")).Label("Note") // keeps what was typed
+	})
+})
+```
+
+在切片的 [store](data.md#store) 上，行的 store 就是 store 中的元素，它的 `Update` 把条目写回那里。`For` 的条目中的信号也可用：把会变的部分（如待办事项的 `Done`）放在单独的信号中，再让行绑定它：
 
 ```go
 type Todo struct {
@@ -205,14 +234,28 @@ ui.Dynamic(func() {
 	case "loading":
 		ui.Text("Loading…")
 	case "error":
-		ui.Text("Could not load").Style(ui.Style{TextColor: s.Palette.Danger})
+		ui.Text("Could not load").Style(s.TextColor(s.Palette.Danger))
 	default:
 		ui.Text("Ready")
 	}
 })
 ```
 
-让 `Dynamic` 保持精简：每次变化时，它创建的一切都会被移除并重新创建。
+让 `Dynamic` 保持精简：每次变化时，它创建的一切都会被移除并重新创建。它的函数读取的*每个*信号都算作变化，包括只为创建内部元素而读取的信号：为 `Enter` 姿态读取窗口大小，会在每次调整窗口大小时重建整个部分，而原先显示的内容会在新副本旁播放它的 `Exit`。在绑定中读取这类值（`s.Width(func() s.Length {...})`、`ui.Text(sig)`），或者使用 `ui.DynamicOn`，它只跟随一个键，并在键变化时重新创建其元素：
+
+```go
+ui.DynamicOn(page.Get, func(p Page) {
+	size := ui.Current().Size().Peek() // read once, remakes nothing
+	switch p {
+	case Home:
+		homeView(size)
+	case Settings:
+		settingsView(size)
+	}
+})
+```
+
+它的函数像视图主体一样运行：在开发构建中，它用 `Get` 读取的信号会被报告为未跟踪的读取，因为这种读取永远不会重新创建元素。用 `Peek` 读取它，或者绑定它。
 
 ## 事件和处理器
 
@@ -258,12 +301,12 @@ ui.Effect(func() {
 selected := ui.NewSignal(0)
 isSelected := ui.NewSelector(selected)
 ui.For(rows, func(r Row) int { return r.ID }, func(r Row) {
-	ui.Text(r.Name).Style(func() ui.Style {
+	ui.Text(r.Name).Style(s.Dynamic(func() s.Attr {
 		if isSelected.Is(r.ID) {
 			return selectedRow
 		}
 		return plainRow
-	}).OnClick(func() { selected.Set(r.ID) })
+	})).OnClick(func() { selected.Set(r.ID) })
 })
 ```
 

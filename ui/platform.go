@@ -3,7 +3,6 @@ package ui
 import (
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/surface"
-	"github.com/egoist/mygo/style"
 )
 
 // What connects native UI to its window and the platform beyond drawing
@@ -28,16 +27,6 @@ func (e *engine) on(kind platform.SurfaceEventKind, fn func(platform.SurfaceEven
 // afterFrame has the engine run fn after each frame it presents.
 func (e *engine) afterFrame(fn func()) { e.framed = append(e.framed, fn) }
 
-// devAttach keeps what a window shows across mygo dev's restarts,
-// devRouter brings a Router back to where it was as its View is made, and
-// devSignal a signal a view makes to the value it had (devstate.go): nil
-// in release builds, which link none of it.
-var (
-	devAttach func(h *windowHost)
-	devRouter func(r *Router, box Element)
-	devSignal func(s any)
-)
-
 // inspectorAttach gives a window whose developer tools are on its
 // inspector (inspector.go): nil in builds without it (mygo_noinspector).
 var inspectorAttach func(h *windowHost)
@@ -57,8 +46,8 @@ func (e *engine) clipOf(id nodeID) Rect {
 		if e.n(p).kind == kindGroup {
 			continue
 		}
-		if st := e.style(p); st.Overflow != 0 && st.Overflow != style.Visible {
-			clip = clip.Intersect(e.absRect(p))
+		if st := e.style(p); st.clips() {
+			clip = clip.Intersect(st.clipTo(e.absRect(p)))
 		}
 	}
 	return clip
@@ -86,8 +75,8 @@ func (e *engine) takesPointer(id nodeID) bool {
 }
 
 // paintsBefore reports whether a paints before b: the view before the
-// layers, which paint in their order, and a node before what is inside it
-// and the nodes after it.
+// layers, which paint in their order, a node before what is inside it,
+// and siblings by their z-index, then in their order.
 func (e *engine) paintsBefore(a, b nodeID) bool {
 	if a == b {
 		return false
@@ -116,6 +105,20 @@ func (e *engine) paintsBefore(a, b nodeID) bool {
 		return false
 	}
 	ca, cb := pa[i-1], pb[j-1]
+	if e.zUsed {
+		// Groups paint their children among their parent's: the
+		// siblings ordered are the first elements down the paths.
+		za, zb := ca, cb
+		for k := i - 1; e.n(za).kind == kindGroup && k > 0; k-- {
+			za = pa[k-1]
+		}
+		for k := j - 1; e.n(zb).kind == kindGroup && k > 0; k-- {
+			zb = pb[k-1]
+		}
+		if ka, kb := e.zKey(za), e.zKey(zb); ka != kb {
+			return ka < kb
+		}
+	}
 	for c := e.n(ca).next; c != 0; c = e.n(c).next {
 		if c == cb {
 			return true
@@ -149,8 +152,8 @@ func (e *engine) over(id nodeID, clip Rect, fn func(c nodeID, clip Rect)) {
 		}
 		fn(c, clip)
 		if n.kind != kindGroup {
-			if st := e.style(c); st.Overflow != 0 && st.Overflow != style.Visible {
-				clip = clip.Intersect(e.absRect(c))
+			if st := e.style(c); st.clips() {
+				clip = clip.Intersect(st.clipTo(e.absRect(c)))
 				if clip.Empty() {
 					return
 				}
@@ -161,17 +164,50 @@ func (e *engine) over(id nodeID, clip Rect, fn func(c nodeID, clip Rect)) {
 		}
 	}
 	inner := clip
-	if st := e.style(id); st.Overflow != 0 && st.Overflow != style.Visible {
-		inner = inner.Intersect(e.absRect(id))
+	if st := e.style(id); st.clips() {
+		inner = inner.Intersect(st.clipTo(e.absRect(id)))
 	}
 	for k := e.n(id).first; k != 0; k = e.n(k).next {
 		walk(k, inner)
 	}
 	root := id
-	for a := id; a != 0; a = e.n(a).parent {
-		root = a
-		for s := e.n(a).next; s != 0; s = e.n(s).next {
-			walk(s, e.clipOf(s))
+	if !e.zUsed {
+		for a := id; a != 0; a = e.n(a).parent {
+			root = a
+			for s := e.n(a).next; s != 0; s = e.n(s).next {
+				walk(s, e.clipOf(s))
+			}
+		}
+	} else {
+		// Siblings paint by their z-index, groups flattened, then in
+		// their order: those raised over a, and those as high after it.
+		for a := id; ; {
+			root = a
+			p := e.n(a).parent
+			for p != 0 && e.n(p).kind == kindGroup {
+				p = e.n(p).parent
+			}
+			if p == 0 {
+				break
+			}
+			k, passed := e.zKey(a), false
+			var flat func(g nodeID)
+			flat = func(g nodeID) {
+				for s := e.n(g).first; s != 0; s = e.n(s).next {
+					switch n := e.n(s); {
+					case s == a:
+						passed = true
+					case n.kind == kindGroup:
+						if n.flags&(flagHidden|flagRemoved) == 0 {
+							flat(s)
+						}
+					case e.zKey(s) > k || passed && e.zKey(s) == k:
+						walk(s, e.clipOf(s))
+					}
+				}
+			}
+			flat(p)
+			a = p
 		}
 	}
 	window := Rect{0, 0, e.width, e.height}

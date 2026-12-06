@@ -101,9 +101,46 @@ func (e *engine) selScopeAround(id nodeID) *selScope {
 	return nil
 }
 
+// scopeOfText returns the Selectable container of text id, which a press
+// on it gives the focus (pointer), nil for none or a text that selects
+// on its own: the container takes the text's keys and commands, and
+// shows its selection while the text has the focus.
+func (e *engine) scopeOfText(id nodeID) *selScope {
+	if id == 0 || e.n(id).kind != kindText || e.n(id).flags&flagRemoved != 0 {
+		return nil
+	}
+	if tn, ok := e.ext[id].widgetOf().(*textNode); ok && (tn.selectable || tn.unselectable) {
+		return nil
+	}
+	return e.selScopeAround(id)
+}
+
+// showsScope reports whether the selection of the Selectable container
+// scope shows: as showsSelection, while the focus is on it or on a text
+// of its.
+func (e *engine) showsScope(scope nodeID) bool {
+	if e.showsSelection(scope) {
+		return true
+	}
+	id := e.focused
+	if t, _ := e.menuOpen.(*menuTrigger); t != nil && t.dm != nil {
+		id = t.dm.l.ret
+	}
+	if sc := e.scopeOfText(id); sc != nil && sc.id == scope {
+		return e.showsSelection(id)
+	}
+	return false
+}
+
+// inScope reports whether the focus is in the Selectable container sc:
+// on it, or on a text of its (scopeOfText).
+func (sc *selScope) inScope(id nodeID) bool {
+	return id == sc.id || id != 0 && sc.e.scopeOfText(id) == sc
+}
+
 // list returns the texts of the container in the order they were built:
 // not those of controls, of Unselectable or other Selectable containers
-// in it, nor those hidden or disabled.
+// in it, nor those hidden, disabled or inert.
 func (sc *selScope) list() []nodeID {
 	e := sc.e
 	if sc.listed == e.stats.Frames && sc.listed >= 0 {
@@ -118,6 +155,13 @@ func (sc *selScope) list() []nodeID {
 				continue
 			}
 			x := e.ext[c]
+			if x != nil && x.ignore && x.accessHidden || e.inertRoot(c) {
+				// Inert, as HTML's inert: ignoring input and hidden from
+				// assistive technology, or going, as a page a Router
+				// leaves. Hidden alone, its text is selected, as
+				// aria-hidden's is.
+				continue
+			}
 			if n.kind == kindText {
 				if tn, ok := x.widgetOf().(*textNode); ok && (tn.selectable || tn.unselectable) {
 					continue
@@ -268,9 +312,12 @@ func (sc *selScope) textAt(p Point) textPoint {
 	e := sc.e
 	// The text whose box p is in, as to the right of a short line: the
 	// last built, drawn on top.
+	// A text a Pose moves (its own or a container's) is hit where it
+	// shows: p goes into the box the layout gave it, and the clips of
+	// the containers around it take p in theirs.
 	under := nodeID(0)
 	for _, id := range sc.list() {
-		if e.absRect(id).Intersect(e.clipOf(id)).Contains(p) {
+		if e.absRect(id).Contains(e.unpose(id, p)) && e.clipOf(id).Contains(e.unpose(e.n(id).parent, p)) {
 			under = id
 		}
 	}
@@ -280,13 +327,20 @@ func (sc *selScope) textAt(p Point) textPoint {
 	best, dist := nodeID(0), float32(0)
 	for _, id := range sc.list() {
 		lay, ox, oy := sc.layout(id)
-		clip := e.clipOf(id)
+		clip, q := e.clipOf(id), e.unpose(id, p)
+		posed := q != p
+		if posed && e.shownBox(id).Intersect(clip).Empty() {
+			continue
+		}
 		for _, ln := range lay.Lines {
-			r := Rect{ox + ln.X, oy + ln.Y, max(ln.Width, 1), ln.Height}.Intersect(clip)
+			r := Rect{ox + ln.X, oy + ln.Y, max(ln.Width, 1), ln.Height}
+			if !posed {
+				r = r.Intersect(clip)
+			}
 			if r.Empty() {
 				continue
 			}
-			dx, dy := max(r.X-p.X, p.X-r.X-r.W, 0), max(r.Y-p.Y, p.Y-r.Y-r.H, 0)
+			dx, dy := max(r.X-q.X, q.X-r.X-r.W, 0), max(r.Y-q.Y, q.Y-r.Y-r.H, 0)
 			if d := dx*dx + dy*dy; best == 0 || d < dist {
 				best, dist = id, d
 			}
@@ -306,10 +360,11 @@ func (sc *selScope) layout(id nodeID) (*text.Layout, float32, float32) {
 	return e.shape(id, max(r.W-l-rr, 0)), r.X + l, r.Y + t
 }
 
-// hit returns the rune of text id closest to p, in the window: above it
-// its start, below it its end.
+// hit returns the rune of text id closest to p, in the window, where the
+// text shows under its poses: above it its start, below it its end.
 func (sc *selScope) hit(id nodeID, p Point) textPoint {
 	lay, ox, oy := sc.layout(id)
+	p = sc.e.unpose(id, p)
 	x, y := p.X-ox, p.Y-oy
 	switch {
 	case y < 0:
@@ -349,7 +404,8 @@ func (sc *selScope) unitAt(p textPoint, unit int) (int, int) {
 }
 
 // pointer selects as the pointer presses, drags and lets go in the
-// container, from its point in the window.
+// container, from its point in the window, which textAt maps under the
+// poses of each text and its ancestors to where the layout put it.
 func (sc *selScope) pointer(ev PointerEvent) {
 	e := sc.e
 	p := ev.Window
@@ -362,7 +418,9 @@ func (sc *selScope) pointer(ev PointerEvent) {
 		if at.id == 0 {
 			return
 		}
-		e.setFocus(sc.id, false)
+		// The text pressed takes the focus, as before 1.0, and assistive
+		// technology reads it; the container takes its keys (key).
+		sc.e.setFocus(at.id, false)
 		if ev.Mods&Shift == 0 || sc.index(sc.anchor.id) < 0 {
 			sc.anchor = at
 		}
@@ -461,7 +519,7 @@ func (s *edgeScroll) drag(e *engine, from nodeID, at Point, on func() bool, foll
 }
 
 // pointerOver shows the text cursor over the texts of the container.
-func (sc *selScope) pointerOver(x, y float32) style.Cursor {
+func (sc *selScope) pointerOver(x, y float32) style.CursorShape {
 	e := sc.e
 	r := e.absRect(sc.id)
 	p := Point{r.X + x, r.Y + y}
@@ -497,7 +555,8 @@ func (sc *selScope) Command(name string, run bool) bool {
 		return true
 	case "selectAll":
 		list := sc.list()
-		if len(list) == 0 {
+		if len(list) == 0 || len(list) == 1 && sc.runes(list[0]) == 0 {
+			// Nothing to select: no text, nor a line between two.
 			return false
 		}
 		if run {
@@ -540,7 +599,7 @@ func (sc *selScope) copy() {
 // key copies, selects all, and moves the selection's caret with Shift
 // and the arrows, from text to text.
 func (sc *selScope) key(k KeyEvent) bool {
-	if sc.e.focused != sc.id {
+	if !sc.inScope(sc.e.focused) {
 		return false // a control's in it
 	}
 	mac := platform.MacKeys
@@ -652,14 +711,18 @@ func (sc *selScope) vertical(c textPoint, down bool) textPoint {
 // menuAt takes the focus as the context menu opens at p, in the window,
 // and puts the caret there unless p is in the selection.
 func (sc *selScope) menuAt(p Point, keys bool) {
-	sc.e.setFocus(sc.id, false)
 	if keys {
+		if !sc.inScope(sc.e.focused) {
+			sc.e.setFocus(sc.id, false)
+		}
 		return
 	}
 	at := sc.textAt(p)
 	if at.id == 0 {
+		sc.e.setFocus(sc.id, false)
 		return
 	}
+	sc.e.setFocus(at.id, false)
 	if a, b, ok := sc.bounds(); !ok || sc.compare(at, a) < 0 || sc.compare(at, b) > 0 {
 		sc.anchor, sc.caret = at, at
 		sc.sync()
@@ -686,6 +749,26 @@ func (e *engine) selectableBox(el Element, id nodeID) {
 		x.onKey = sc.key
 	}
 	x.onFocus = sc.focus
+	if !e.scopesHooked {
+		// The texts of a container paint its selection as the focus
+		// comes to one of them, or leaves; the container takes the
+		// focus back as the text with it goes (scopeFocus).
+		e.scopesHooked = true
+		e.focusMoved = append(e.focusMoved, func(from, to nodeID) {
+			e.scopeFocus = 0
+			if sc := e.scopeOfText(e.focused); sc != nil {
+				e.scopeFocus, e.scopeFocusGen = sc.id, e.n(sc.id).gen
+			}
+			if a, b := e.scopeOfText(from), e.scopeOfText(to); a != b {
+				if a != nil {
+					a.focus(false)
+				}
+				if b != nil {
+					b.focus(true)
+				}
+			}
+		})
+	}
 	e.n(id).flags |= flagClickable
 	e.watchActive()
 	e.takeCommands()
@@ -750,8 +833,8 @@ func (el Element) SelectedTexts() []SelectedText {
 }
 
 // Selecting reports whether the pointer is selecting text of a
-// Selectable container: pressed on its text and held down, until it lets
-// go. It tracks it, in a binding or an effect: once it turns false, the
+// Selectable container, or of a Selectable text alone: pressed on its
+// text and held down, until it lets go. It tracks it, in a binding or an effect: once it turns false, the
 // selection is the one the user made, as an app that offers what to do
 // with the selection shows it as the button goes up.
 //
@@ -765,10 +848,15 @@ func (el Element) Selecting() bool {
 	if id == 0 {
 		return false
 	}
-	sc, ok := el.c.e.ext[id].widgetOf().(*selScope)
-	if !ok || sc.off {
-		return false
+	switch w := el.c.e.ext[id].widgetOf().(type) {
+	case *selScope:
+		if w.off {
+			return false
+		}
+		w.read()
+		return w.dragging
+	case *textNode:
+		return w.selectable && w.isSelecting()
 	}
-	sc.read()
-	return sc.dragging
+	return false
 }

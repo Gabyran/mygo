@@ -8,7 +8,7 @@ import (
 )
 
 // Scroll snapping: a scroll container that comes to rest at the places
-// the elements in it mark (Element.ScrollSnap, Style.SnapAlign).
+// the elements in it mark (Element.ScrollSnap, s.SnapAlign).
 
 // snapSettle is how long a touchpad, a finger or a thumb of a scroll bar
 // leaves a container that snaps before its scrolling has settled: the
@@ -23,7 +23,7 @@ var snapAnimation = Animation{Spring: SpringOptions{Duration: 400 * time.Millise
 
 // ScrollSnap makes the element, a scroll container (ScrollView, a List,
 // an element whose Overflow scrolls), come to rest at the places the
-// elements in it mark with Style.SnapAlign, as CSS's scroll-snap-type,
+// elements in it mark with s.SnapAlign, as CSS's scroll-snap-type,
 // on the axes it scrolls:
 //
 //   - a touchpad, its momentum after a fling, a finger on a touchscreen
@@ -43,9 +43,9 @@ var snapAnimation = Animation{Spring: SpringOptions{Duration: 400 * time.Millise
 // next place that way, as a wheel's notch. While the desktop asks for
 // less motion, it rests at once. 0 stops snapping.
 //
-//	ui.Row().ScrollSnap(s.SnapMandatory).Style(ui.Style{Overflow: s.ScrollX, Gap: 12}).Children(func() {
+//	ui.Row().ScrollSnap(s.SnapMandatory).Style(s.Overflow(s.ScrollX), s.Gap(12)).Children(func() {
 //		for _, card := range cards {
-//			cardView(card).Style(ui.Style{SnapAlign: s.Start})
+//			cardView(card).Style(s.SnapAlign(s.Start))
 //		}
 //	})
 func (el Element) ScrollSnap(mode style.Snap) Element {
@@ -452,7 +452,7 @@ func (sn *snapState) places(e *engine, id nodeID) {
 
 // snapAligns returns how an element lines up with the container around
 // it on each axis, 0 where it marks no place.
-func snapAligns(s *Style) (x, y style.Align) {
+func snapAligns(s *cstyle) (x, y style.Alignment) {
 	x, y = s.SnapAlign, s.SnapAlign
 	if s.SnapAlignX != 0 {
 		x = s.SnapAlignX
@@ -460,7 +460,7 @@ func snapAligns(s *Style) (x, y style.Align) {
 	if s.SnapAlignY != 0 {
 		y = s.SnapAlignY
 	}
-	ok := func(a style.Align) style.Align {
+	ok := func(a style.Alignment) style.Alignment {
 		if a == style.Start || a == style.Center || a == style.End {
 			return a
 		}
@@ -472,7 +472,7 @@ func snapAligns(s *Style) (x, y style.Align) {
 // snapAt returns the place of an element whose left or top lines up with
 // the view's at offset lo and its right or bottom at hi, aligned as a,
 // within the offsets to mx.
-func snapAt(lo, hi float32, a style.Align, mx float32, ref snapRef) snapArea {
+func snapAt(lo, hi float32, a style.Alignment, mx float32, ref snapRef) snapArea {
 	if hi < lo {
 		// Smaller than the view: one place.
 		p := (lo + hi) / 2

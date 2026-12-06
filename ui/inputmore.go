@@ -45,6 +45,9 @@ type inputState struct {
 	observing    int
 	// overlayList is the overlays' shortcuts (OverlayShortcut).
 	overlayList *[]*overlayShortcut
+	// owners are told, by element, whether the focus is theirs as it
+	// moves (followFocusOwned).
+	owners map[nodeID]func(bool)
 }
 
 // more returns the window's inputState, made on first use.
@@ -96,17 +99,41 @@ func (e *engine) watch(fn func(ev *platform.SurfaceEvent)) {
 	e.watchers = append(e.watchers, fn)
 }
 
-// PassThrough lets the pointer through the element to what is under it:
-// it takes no press, hover or cursor, while the elements inside it take
-// the pointer as they would. The keyboard still reaches it. IgnoreInput
-// lets the pointer and the keyboard through what is inside it too.
+// runAfterEvent runs what the watchers left to run once the event was
+// handled (afterEvent).
+func (e *engine) runAfterEvent() {
+	run := e.afterEvent
+	e.afterEvent = nil
+	for _, fn := range run {
+		e.handle(fn)
+	}
+}
+
+// PassThrough lets the pointer through the element to what is under it
+// while v is true: it takes no press, hover or cursor, while the elements
+// inside it take the pointer as they would. The keyboard still reaches
+// it. IgnoreInput lets the pointer and the keyboard through what is
+// inside it too. Given a function, signal or memo, it follows it, as a
+// layer that lets the pointer through while it closes:
 //
-//	ui.Box().Style(overlay).PassThrough().Children(func() {
+//	ui.Box().Style(overlay).PassThrough(true).Children(func() {
 //		ui.Button("Close").OnClick(close) // still takes the press
 //	})
-func (el Element) PassThrough() Element {
+//	ui.Box().Style(layer).PassThrough(func() bool { return !open.Get() })
+func (el Element) PassThrough[V BoolValue](v V) Element {
 	if id := el.node(); id != 0 {
-		el.c.e.inputOf(id).pass = true
+		e := el.c.e
+		bindBool(v, func(on bool) {
+			if el.node() == 0 {
+				return
+			}
+			in := e.inputExtOf(id)
+			if in == nil && !on || in != nil && in.pass == on {
+				return
+			}
+			e.inputOf(id).pass = on
+			e.rehover()
+		})
 	}
 	return el
 }
@@ -124,7 +151,7 @@ func (el Element) PassThrough() Element {
 //		cx, cy := r.X+r.W/2, r.Y+r.H/2
 //		return new(ui.Path).Circle(cx, cy, r.W/2).Circle(cx, cy, r.W/2-12).FillRule(ui.EvenOdd)
 //	}
-//	ui.Box().Style(ui.Style{Width: 120, Height: 120}).
+//	ui.Box().Style(s.Width(120), s.Height(120)).
 //		Draw(func(p *ui.Painter, r ui.Rect) { p.FillPath(ring(r), accent) }).
 //		HitTest(func(x, y float32, r ui.Rect) bool { return ring(r).Contains(x, y) }).
 //		OnClick(choose)
@@ -147,7 +174,9 @@ func (el Element) HitTest(fn func(x, y float32, r Rect) bool) Element {
 //	})
 //
 // A press made before the element showed, as the one opening it, is not
-// outside it.
+// outside it. fn runs once the press went to what is under the pointer:
+// the focus is already on what it pressed, and a popover it closed is
+// closing.
 func (el Element) OnPressOutside(fn func()) Element {
 	if id := el.node(); id != 0 {
 		el.c.e.inputOf(id).pressOut = fn
@@ -159,7 +188,7 @@ func (el Element) OnPressOutside(fn func()) Element {
 // OnPressInside runs fn as the pointer goes down on the element, inside
 // it, or in an overlay attached to it, as OnPressOutside tells one
 // outside it, without the element taking the pointer: what is pressed
-// takes it as it would.
+// takes it as it would, and has the focus as fn runs.
 func (el Element) OnPressInside(fn func()) Element {
 	if id := el.node(); id != 0 {
 		el.c.e.inputOf(id).pressIn = fn
@@ -201,9 +230,9 @@ func (e *engine) watchPresses(id nodeID) {
 				run = append(run, x.pressOut)
 			}
 		}
-		for _, fn := range run {
-			e.handle(fn)
-		}
+		// They run once the press went to what is under the pointer,
+		// the focus moved to it, as before 1.0.
+		e.afterEvent = append(e.afterEvent, run...)
 	})
 }
 
@@ -261,6 +290,9 @@ type InputEvent struct {
 	// hard it presses, as PointerEvent's.
 	Pointer  PointerType
 	Pressure float32
+	// Canceled says that an InputPointerUp ends a press whose release
+	// will not come: the system took it, or the window lost the keyboard.
+	Canceled bool
 }
 
 // ObserveInput has fn see the input that comes to the element or to an
@@ -323,16 +355,26 @@ func (e *engine) observeEvent(ev *platform.SurfaceEvent) {
 		in.Kind, at = InputCompose, e.focused
 	case platform.SurfaceCommand:
 		in.Kind, at = InputCommand, e.focused
+	case platform.PointerCancel, platform.SurfaceBlur:
+		// The press held ends (engine.endPress), as a release that is
+		// Canceled, of the button pressed, where the pointer is.
+		if e.pressed == 0 {
+			return
+		}
+		in.Kind, in.Canceled = InputPointerUp, true
+		in.Button, in.Clicks, in.Mods = e.pressButton, 1, e.mods
+		p = e.pointer
+		at = e.deepHit(p)
 	case platform.PointerDown, platform.PointerUp:
 		in.Kind = InputPointerDown
 		if ev.Kind == platform.PointerUp {
-			in.Kind = InputPointerUp
+			in.Kind, in.Canceled = InputPointerUp, ev.Canceled
 		}
 		in.Pointer, in.Pressure = pointerOf(ev, ev.Kind == platform.PointerDown)
-		at = e.pressed
-		if at == 0 || ev.Kind == platform.PointerDown {
-			at = e.deepHit(p)
-		}
+		// A press and a release are seen over where the pointer is, as
+		// the elements under it are, not those around the element
+		// pressed.
+		at = e.deepHit(p)
 	default:
 		return
 	}
@@ -373,12 +415,12 @@ func (e *engine) observeEvent(ev *platform.SurfaceEvent) {
 // keys held. The window lets go of every key as it loses the keyboard.
 // The keys are known from the first time the view asks, on.
 //
-//	ui.Text("⇧").Style(func() ui.Style {
+//	ui.Text("⇧").Style(s.Dynamic(func() s.Attr {
 //		if c.KeyDown(ui.KeyShift) {
 //			return lit
 //		}
-//		return ui.Style{}
-//	})
+//		return s.Attr{}
+//	}))
 func (c *Context) KeyDown(key Key) bool {
 	return key != KeyUnknown && slices.Contains(c.KeysDown(), key)
 }
@@ -394,30 +436,56 @@ func (c *Context) KeysDown() []Key {
 	return st.keys.Get()
 }
 
-// heldKeys follows the keys held down, from now on.
+// heldKeys follows the keys held down, from now on: as shortcuts take
+// them, by their position for a chord of a key the layout types no US
+// key for, as S on a Cyrillic layout, and let go of by their position.
 func (e *engine) heldKeys() *Signal[[]Key] {
 	held := NewSignalFunc[[]Key](nil, slices.Equal)
-	keyOf := func(ev *platform.SurfaceEvent) Key {
-		if k := Key(ev.Key); k != KeyUnknown {
-			return k
+	// down are the keys held, each with its position, KeyUnknown where
+	// the platform tells none.
+	type down struct{ key, physical Key }
+	var keys []down
+	index := func(key, physical Key) int {
+		for i, h := range keys {
+			if h.physical != KeyUnknown && physical != KeyUnknown {
+				if h.physical == physical {
+					return i
+				}
+			} else if h.key == key {
+				return i
+			}
 		}
-		return Key(ev.PhysicalKey)
+		return -1
+	}
+	changed := func() {
+		var ks []Key
+		for _, h := range keys {
+			if !slices.Contains(ks, h.key) {
+				ks = append(ks, h.key)
+			}
+		}
+		e.handle(func() { held.Set(ks) })
 	}
 	e.watch(func(ev *platform.SurfaceEvent) {
-		keys := held.Peek()
+		key, physical := Key(ev.Key), Key(ev.PhysicalKey)
 		switch ev.Kind {
 		case platform.KeyPressed:
-			if k := keyOf(ev); k != KeyUnknown && !slices.Contains(keys, k) {
-				e.handle(func() { held.Set(append(slices.Clone(keys), k)) })
+			if platform.KeyByPosition(ev.Key, ev.PhysicalKey, ev.Mods) {
+				key = physical
+			}
+			if key != KeyUnknown && index(key, physical) < 0 {
+				keys = append(keys, down{key, physical})
+				changed()
 			}
 		case platform.KeyReleased:
-			k := keyOf(ev)
-			if i := slices.Index(keys, k); i >= 0 {
-				e.handle(func() { held.Set(slices.Delete(slices.Clone(keys), i, i+1)) })
+			if i := index(key, physical); i >= 0 {
+				keys = slices.Delete(keys, i, i+1)
+				changed()
 			}
 		case platform.SurfaceBlur:
 			if len(keys) > 0 {
-				e.handle(func() { held.Set(nil) })
+				keys = keys[:0]
+				changed()
 			}
 		}
 	})
@@ -617,6 +685,11 @@ func (el Element) Modal() Element {
 	}
 	l := e.layers[i]
 	if l.flags&layerModal != 0 {
+		return el
+	}
+	l.modal, l.modalGen = id, e.n(id).gen
+	if e.modalHidden(l) {
+		// Hidden, it is modal once it shows (syncModal).
 		return el
 	}
 	l.flags |= layerModal

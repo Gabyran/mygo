@@ -119,7 +119,7 @@ func (e *engine) touchOf(id nodeID) *touchExt {
 // moving that way on it, or on an element inside it that takes presses,
 // moves it rather than what scrolls around it, and one moving across it
 // scrolls that.
-func (el Element) DragAxis(d style.Direction) Element {
+func (el Element) DragAxis(d style.Axis) Element {
 	if id := el.node(); id != 0 {
 		t := el.c.e.touchOf(id)
 		t.drags = panY
@@ -707,7 +707,7 @@ func (f *fingers) pressOn(id nodeID) {
 	e, t := f.e, &f.t
 	p := Point{t.x0, t.y0}
 	e.pointer, e.pointerIn = p, true
-	e.pressed = id
+	e.pressed, e.pressButton = id, 0
 	e.setState(id, statePressed, true)
 	e.pointerTo(id, PointerPress, p, 0, 1)
 }

@@ -11,10 +11,10 @@ as fast as small ones.
 chosen := ui.NewSignal(photos.Peek()[0].ID)
 
 ui.GridView(photos, func(p Photo) int { return p.ID }, func(p Photo, r ui.ListRow) {
-	ui.Image(p.Thumb).Fit(ui.Contain).Style(ui.Style{Grow: 1, AlignSelf: s.Stretch})
-	ui.Text(p.Name).Style(ui.Style{NoWrap: true, FontSize: 12})
+	ui.Image(p.Thumb).Fit(ui.Contain).Style(s.Grow(1), s.AlignSelf(s.Stretch))
+	ui.Text(p.Name).Style(s.NoWrap(true), s.FontSize(12))
 }).CellSize(140, 120).Select(chosen).ItemLabel(func(p Photo) string { return p.Name }).
-	Label("Photos").Style(ui.Style{Grow: 1, Gap: 8})
+	Label("Photos").Style(s.Grow(1), s.Gap(8))
 ```
 
 `items` is a slice, or a signal, memo, or function returning one. `key` returns
@@ -27,7 +27,7 @@ receiving the item and a `ui.ListRow` (`r.Index()`, `r.Selected()`,
 - `CellSize(minWidth, height)` sets the minimum cell width and fixed row
   height in DIPs (both default to `120`). Columns refit as the grid resizes,
   keeping the first visible item in view.
-- `Style` sets `Gap` between cells, `Padding`, `Grow`, or a fixed `Height`.
+- `Style` sets `s.Gap` between cells, `s.Padding`, `s.Grow`, or a fixed `s.Height`.
   Give a grid view a bounded parent (not a `ScrollView`, where it expands to
   its rows up to 4,096).
 - `ScrollTo(i, align)` scrolls to show item `i` at `s.Start`, `s.Center`,

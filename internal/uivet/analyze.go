@@ -18,7 +18,6 @@ package uivet
 import (
 	"fmt"
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"sort"
@@ -78,6 +77,10 @@ const (
 	// view, Show, For or Dynamic is made: it may make elements, and its
 	// reads are not followed on purpose.
 	roleUntrackedView
+	// roleUntrackedDraw is a function called inside ui.Untrack while an
+	// element paints: its reads are not followed on purpose, and it makes
+	// no elements, as a Draw function.
+	roleUntrackedDraw
 )
 
 func (r role) String() string {
@@ -92,7 +95,7 @@ func (r role) String() string {
 		return "an Effect"
 	case roleHandler:
 		return "an event handler"
-	case roleDraw:
+	case roleDraw, roleUntrackedDraw:
 		return "a Draw function"
 	case roleGoroutine:
 		return "a goroutine"
@@ -126,8 +129,12 @@ type analysis struct {
 	// owned are the variables and fields holding a signal opted in to
 	// writes where the graph would report them (Signal.OwnedWrite).
 	owned map[types.Object]bool
-	out   []Diagnostic
-	seen  map[token.Pos]bool
+	// assigned are the variables and fields assigned after they are
+	// declared (=, op=, ++): state a function reading them may find
+	// changed.
+	assigned map[types.Object]bool
+	out      []Diagnostic
+	seen     map[token.Pos]bool
 }
 
 // Analyze checks one type-checked package.
@@ -144,6 +151,7 @@ func Analyze(fs *token.FileSet, files []*ast.File, pkg *types.Package, info *typ
 		objRoles: map[types.Object]result{},
 		makes:    map[*ast.FuncDecl]int8{},
 		owned:    map[types.Object]bool{},
+		assigned: map[types.Object]bool{},
 		seen:     map[token.Pos]bool{},
 	}
 	for _, f := range files {
@@ -162,7 +170,14 @@ func Analyze(fs *token.FileSet, files []*ast.File, pkg *types.Package, info *typ
 				if obj, ok := info.Defs[n.Name].(*types.Func); ok {
 					a.decls[obj] = n
 				}
+			case *ast.IncDecStmt:
+				a.noteAssigned(n.X)
 			case *ast.AssignStmt:
+				if n.Tok != token.DEFINE {
+					for _, lhs := range n.Lhs {
+						a.noteAssigned(lhs)
+					}
+				}
 				if len(n.Lhs) == len(n.Rhs) {
 					for i, rhs := range n.Rhs {
 						if a.ownedWrite(rhs) {
@@ -194,8 +209,7 @@ func Analyze(fs *token.FileSet, files []*ast.File, pkg *types.Package, info *typ
 			switch n := n.(type) {
 			case *ast.CallExpr:
 				a.checkCall(n)
-			case *ast.CompositeLit:
-				a.checkStyle(n)
+				a.checkAttrs(n)
 			}
 			return true
 		})
@@ -240,6 +254,22 @@ func (a *analysis) noteOwned(e ast.Expr) {
 		a.owned[obj] = true
 	} else if obj := a.info.Uses[id]; obj != nil {
 		a.owned[obj] = true
+	}
+}
+
+// noteAssigned notes the variable or field e names as assigned.
+func (a *analysis) noteAssigned(e ast.Expr) {
+	var id *ast.Ident
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		id = x
+	case *ast.SelectorExpr:
+		id = x.Sel
+	default:
+		return
+	}
+	if obj := a.info.Uses[id]; obj != nil {
+		a.assigned[obj] = true
 	}
 }
 
@@ -494,6 +524,8 @@ func (a *analysis) valueRole(e ast.Expr) result {
 				switch r = a.context(p, false); r {
 				case roleBuild, roleDynamic, roleUntrackedView:
 					r = roleUntrackedView
+				case roleDraw, roleUntrackedDraw:
+					r = roleUntrackedDraw
 				}
 			}
 			if r == roleUnknown {
@@ -588,6 +620,14 @@ func (a *analysis) argRole(call *ast.CallExpr, i int) result {
 	param := sig.Params().At(pi)
 	if isUI(fn.Pkg()) {
 		return result{role: uiArgRole(fn, param)}
+	}
+	if fn.Pkg() != nil && fn.Pkg().Path() == stylePath {
+		// An attribute's value, When's condition, Dynamic's attributes:
+		// a binding.
+		if _, ok := param.Type().(*types.TypeParam); ok {
+			return result{role: roleTracked}
+		}
+		return result{}
 	}
 	if fn.Pkg() == a.pkg {
 		// A function of the package: the role its parameter takes
@@ -905,6 +945,10 @@ func (a *analysis) checkCall(call *ast.CallExpr) {
 			case roleGoroutine:
 				a.report(call.Pos(), "ui.Refresh in a goroutine: an async value belongs to the main thread; take c := ui.Current() before the goroutine starts and refresh it in c.Post")
 			}
+		case "Watch", "WatchFunc", "Effect":
+			if len(call.Args) > 0 {
+				a.checkEarlyReturn(fn.Name(), call.Args[0])
+			}
 		case "NewSignal", "NewSignalFunc", "NewMemo", "NewMemoFunc":
 			if a.context(call, false) == roleTracked {
 				a.report(call.Pos(), "ui.%s in a binding makes a new one each time the binding runs, losing its value: make it in the component's body", fn.Name())
@@ -913,7 +957,7 @@ func (a *analysis) checkCall(call *ast.CallExpr) {
 			switch r := a.context(call, false); r {
 			case roleTracked, roleEffect:
 				a.report(call.Pos(), "ui.%s in %s makes a new one, and fetches again, each time it runs: make it in the component's body, its source reading what the fetch asks", fn.Name(), r)
-			case roleHandler, roleGoroutine, roleInit, roleDraw:
+			case roleHandler, roleGoroutine, roleInit, roleDraw, roleUntrackedDraw:
 				a.report(call.Pos(), "ui.%s made in %s panics: make it in a view, Show, For or Dynamic, and change a signal its source reads", fn.Name(), r)
 			}
 		}
@@ -926,13 +970,93 @@ func (a *analysis) checkCall(call *ast.CallExpr) {
 			name = fn.Pkg().Name() + "." + fn.Name()
 		}
 		switch r := a.context(call, false); r {
-		case roleHandler, roleGoroutine, roleInit, roleDraw:
+		case roleHandler, roleGoroutine, roleInit, roleDraw, roleUntrackedDraw:
 			a.report(call.Pos(), "%s made in %s panics: make elements in a view, Show, For or Dynamic, and change a signal they follow", name, r)
 		case roleTracked, roleEffect:
 			a.report(call.Pos(), "%s made in %s: when it runs again it is outside any view and panics; make elements with Show, For or Dynamic (or Watch's apply)", name, r)
 		}
 	}
 	a.checkKey(call, fn)
+}
+
+// checkEarlyReturn checks the function a Watch computes or an Effect
+// runs for a return, first thing, on a plain variable that changes: when
+// the first run takes it, the function has read no signal, depends on
+// nothing, and never runs again, so that it never sees the variable
+// change either. Only the plainest shape is reported, to be sure of it:
+// an if statement first in the function, whose condition calls nothing
+// and reads a variable or field captured from outside that is assigned
+// somewhere, whose body calls nothing and returns, followed by a read of
+// a signal.
+func (a *analysis) checkEarlyReturn(name string, arg ast.Expr) {
+	lit, ok := ast.Unparen(arg).(*ast.FuncLit)
+	if !ok || len(lit.Body.List) < 2 {
+		return
+	}
+	stmt, ok := lit.Body.List[0].(*ast.IfStmt)
+	if !ok || stmt.Init != nil || stmt.Else != nil || len(stmt.Body.List) == 0 || calls(stmt.Cond) || calls(stmt.Body) {
+		return
+	}
+	if _, ok := stmt.Body.List[len(stmt.Body.List)-1].(*ast.ReturnStmt); !ok {
+		return
+	}
+	var plain ast.Expr
+	ast.Inspect(stmt.Cond, func(n ast.Node) bool {
+		if plain != nil {
+			return false
+		}
+		var id *ast.Ident
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			id = x.Sel
+		case *ast.Ident:
+			id = x
+		default:
+			return true
+		}
+		if v, ok := a.info.Uses[id].(*types.Var); ok && a.assigned[v] && (v.Pos() < lit.Pos() || v.Pos() >= lit.End()) {
+			plain = n.(ast.Expr)
+			return false
+		}
+		return true
+	})
+	if plain == nil {
+		return
+	}
+	reads := false
+	for _, st := range lit.Body.List[1:] {
+		ast.Inspect(st, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if fn := a.callee(call); fn != nil {
+					if read, _ := reactiveMethod(fn); read {
+						reads = true
+					}
+				}
+			}
+			return !reads
+		})
+	}
+	if !reads {
+		return
+	}
+	a.report(stmt.Pos(), "ui.%s returns on %s before reading any signal: if its first run returns here, it has read no signal, depends on nothing and never runs again, not even when %s changes; read the signals it follows first, or keep %s in a signal", name, a.src(plain), a.src(plain), a.src(plain))
+}
+
+// calls reports whether n calls anything but len.
+func calls(n ast.Node) bool {
+	found := false
+	ast.Inspect(n, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := ast.Unparen(call.Fun).(*ast.Ident); !ok || id.Name != "len" {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // checkKey checks the key function of For and the collections: a key is
@@ -976,42 +1100,82 @@ func (a *analysis) checkKey(call *ast.CallExpr, fn *types.Func) {
 	}
 }
 
-// checkStyle reports fields of a ui.Style literal set to their zero
-// value, which means "not set".
-func (a *analysis) checkStyle(lit *ast.CompositeLit) {
-	t := a.info.TypeOf(lit)
-	if t == nil {
+// stateAttrs are package style's states, Enter and Exit: attributes
+// holding constant properties.
+var stateAttrs = map[string]bool{
+	"Hover": true, "Pressed": true, "Focused": true, "FocusVisible": true, "Disabled": true, "Checked": true,
+	"Invalid": true, "FocusWithin": true, "GroupHover": true, "GroupPressed": true, "GroupFocusWithin": true,
+	"Enter": true, "Exit": true,
+}
+
+// checkAttrs reports the attributes written where they panic as the
+// program runs: a state, Enter or Exit inside another; inside one of
+// them or inside s.When, an attribute that changes (given a function, a
+// signal or a memo, When, Dynamic, ui.LiveOpacity, ui.LivePose); and a
+// function, signal or memo given with more values. It follows the
+// bundles written in place (s.Of), not those in variables.
+func (a *analysis) checkAttrs(call *ast.CallExpr) {
+	fn := a.callee(call)
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != stylePath {
 		return
 	}
-	n, ok := types.Unalias(t).(*types.Named)
-	if !ok || n.Obj().Name() != "Style" || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != uiPath {
-		return
+	switch name := fn.Name(); {
+	case stateAttrs[name]:
+		a.nestedAttrs(call.Args, "s."+name, true)
+	case name == "When" && len(call.Args) > 1:
+		a.nestedAttrs(call.Args[1:], "s.When", false)
+	case name == "Padding" || name == "Margin" || name == "BorderWidth" || name == "Radius":
+		if len(call.Args) > 1 && a.changes(call.Args[0]) {
+			a.report(call.Pos(), "s.%s given a function, signal or memo and more values: it panics; give it one value, or a function of all of them to s.Dynamic", name)
+		}
 	}
-	for _, elt := range lit.Elts {
-		kv, ok := elt.(*ast.KeyValueExpr)
+}
+
+// nestedAttrs reports the attributes of args that the attributes of in,
+// a state's (state) or When's, may not hold.
+func (a *analysis) nestedAttrs(args []ast.Expr, in string, state bool) {
+	for _, arg := range args {
+		call, ok := ast.Unparen(arg).(*ast.CallExpr)
 		if !ok {
 			continue
 		}
-		tv, ok := a.info.Types[kv.Value]
-		if !ok || tv.Value == nil {
+		fn := a.callee(call)
+		if fn == nil || fn.Pkg() == nil {
 			continue
 		}
-		zero := false
-		switch tv.Value.Kind() {
-		case constant.Bool:
-			zero = !constant.BoolVal(tv.Value)
-		case constant.String:
-			zero = constant.StringVal(tv.Value) == ""
-		case constant.Int, constant.Float:
-			zero = constant.Sign(tv.Value) == 0
+		path, name := fn.Pkg().Path(), fn.Name()
+		switch {
+		case path == stylePath && name == "Of":
+			a.nestedAttrs(call.Args, in, state)
+		case path == stylePath && state && stateAttrs[name]:
+			a.report(call.Pos(), "s.%s inside %s: it panics, as the attributes of a state, Enter or Exit are properties, not states", name, in)
+		case path == stylePath && (name == "When" || name == "Dynamic"),
+			path == uiPath && (name == "LiveOpacity" || name == "LivePose"):
+			pkg := "s"
+			if path == uiPath {
+				pkg = "ui"
+			}
+			a.report(call.Pos(), "%s.%s inside %s: it panics, as its attributes are constants", pkg, name, in)
+		case path == stylePath && len(call.Args) > 0 && a.changes(call.Args[0]):
+			a.report(call.Pos(), "s.%s given a function, signal or memo inside %s: it panics, as its attributes are constants", name, in)
 		}
-		if !zero {
-			continue
-		}
-		hint := "leave it out"
-		if n, ok := types.Unalias(tv.Type).(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == stylePath && n.Obj().Name() == "Length" {
-			hint = "for a length of zero use s.Px(0)"
-		}
-		a.report(kv.Pos(), "%s is set to its zero value, which in a ui.Style means not set: it sets nothing; %s", a.src(kv.Key), hint)
 	}
+}
+
+// changes reports whether e is a function, a signal or a memo: what an
+// attribute follows.
+func (a *analysis) changes(e ast.Expr) bool {
+	t := a.info.TypeOf(e)
+	if t == nil {
+		return false
+	}
+	if _, ok := t.Underlying().(*types.Signature); ok {
+		return true
+	}
+	if p, ok := t.(*types.Pointer); ok {
+		if n, ok := types.Unalias(p.Elem()).(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == reactivePath {
+			return n.Obj().Name() == "Signal" || n.Obj().Name() == "Memo"
+		}
+	}
+	return false
 }

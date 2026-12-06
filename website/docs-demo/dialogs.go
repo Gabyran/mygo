@@ -15,15 +15,15 @@ var (
 )
 
 var (
-	dialogButtons = ui.Style{Direction: s.Horizontal, Gap: 8, Justify: s.End}
-	dims          = ui.Style{Width: 240, Gap: 12, Padding: s.Pad(4)}
-	dimRow        = ui.Style{Direction: s.Horizontal, Gap: 10, Align: s.Center}
-	dimLabel      = ui.Style{FontSize: 12, TextColor: s.Palette.TextMuted, Width: 48}
-	dimValue      = ui.Style{FontSize: 12, Width: 28}
-	popoverStage  = ui.Style{Direction: s.Horizontal, Grow: 1, AlignSelf: s.Stretch, Align: s.Start, Gap: 24}
-	layerStage    = ui.Style{Grow: 1, AlignSelf: s.Stretch, Align: s.Center, Justify: s.Center}
-	layer         = ui.Style{Align: s.Center, Justify: s.Center, Background: s.Palette.Accent, TextColor: s.Palette.AccentText, FontSize: 12}
-	top           = ui.Style{Grow: 1, Align: s.Center, Gap: 12}
+	dialogButtons = s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Justify(s.End))
+	dims          = s.Of(s.Width(240), s.Gap(12), s.Padding(4))
+	dimRow        = s.Of(s.Direction(s.Horizontal), s.Gap(10), s.Align(s.Center))
+	dimLabel      = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(48))
+	dimValue      = s.Of(s.FontSize(12), s.Width(28))
+	popoverStage  = s.Of(s.Direction(s.Horizontal), s.Grow(1), s.AlignSelf(s.Stretch), s.Align(s.Start), s.Gap(24))
+	layerStage    = s.Of(s.Grow(1), s.AlignSelf(s.Stretch), s.Align(s.Center), s.Justify(s.Center))
+	layer         = s.Of(s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.FontSize(12))
+	top           = s.Of(s.Grow(1), s.Align(s.Center), s.Gap(12))
 )
 
 func init() {
@@ -86,7 +86,7 @@ func init() {
 			})
 			ui.Popover(b, open, func(panel ui.Element) {
 				ui.Column().Style(dims).Children(func() {
-					ui.Column().Style(ui.Style{Gap: 2}).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
 						ui.Text("Dimensions").Style(bold)
 						ui.Text("Set the size of the layer.").Style(small)
 					})
@@ -103,11 +103,50 @@ func init() {
 				})
 			})
 			ui.Column().Style(layerStage).Children(func() {
-				ui.Column().Style(func() ui.Style {
-					return layer.With(ui.Style{Width: s.Length(width.Get()), Height: s.Length(height.Get()), Radius: float32(radius.Get())})
-				}).Children(func() {
+				ui.Column().Style(s.Dynamic(func() s.Attr {
+					return s.Of(layer, s.Width(s.Length(width.Get())), s.Height(s.Length(height.Get())), s.Radius(float32(radius.Get())))
+				})).Children(func() {
 					ui.Text(func() string { return fmt.Sprintf("%.0f × %.0f", width.Get(), height.Get()) })
 				})
+			})
+		})
+	})
+
+	// The card starts open, so that the page shows it: a mention in a
+	// message, previewing who it names.
+	demo("preview-card", func() {
+		open, followed, opened := ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(false)
+		ui.Column().Style(top).Children(func() {
+			status(func() string {
+				switch {
+				case opened.Get():
+					return "Opened Ada's profile"
+				case followed.Get():
+					return "Following @ada"
+				}
+				return "Rest the pointer on @ada"
+			})
+			ui.RichText(func() {
+				ui.Text("Thanks to ")
+				ada := ui.Link("@ada", "").OnClick(func() { opened.Set(true) })
+				ui.PreviewCard(ada, func(panel ui.Element) {
+					panel.Style(s.Width(260))
+					ui.Row().Style(row).Children(func() {
+						ui.Avatar("Ada Lovelace", nil)
+						ui.Column().Style(s.Gap(2), grow).Children(func() {
+							ui.Text("Ada Lovelace").Style(bold)
+							ui.Text("@ada · London").Style(small)
+						})
+						ui.Button(func() string {
+							if followed.Get() {
+								return "Following"
+							}
+							return "Follow"
+						}).OnClick(func() { followed.Set(!followed.Peek()) })
+					})
+					ui.Text("Writes the notes on the Analytical Engine, and the first program for it.")
+				}, ui.PreviewCardOptions{Open: open})
+				ui.Text(" for reviewing the notes.")
 			})
 		})
 	})

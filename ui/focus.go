@@ -16,6 +16,9 @@ import (
 //		ui.TextInput(name).Label("Name").AutoFocus()
 //	})
 func (el Element) AutoFocus(options ...FocusOptions) Element {
+	if len(options) > 1 {
+		panic("ui: AutoFocus takes at most one FocusOptions")
+	}
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		e.beforeLayout = append(e.beforeLayout, func() {
@@ -119,8 +122,9 @@ func (e *engine) groupMembers(g nodeID) []nodeID {
 
 // groupEntry returns the element of the focus group g Tab moves the focus
 // to: the one that had it last, the one checked, or the first; in a radio
-// group or a tab list, the one checked first. One Tab does not stop at
-// (TabStop(false)) is never it.
+// group or a tab list, the one checked first; in a toolbar, the one that
+// had it last or the first. One Tab does not stop at (TabStop(false)) is
+// never it.
 func (e *engine) groupEntry(g nodeID) nodeID {
 	members := e.groupMembers(g)
 	members = slices.DeleteFunc(members, func(id nodeID) bool { return e.ext[id] != nil && e.ext[id].noTab })
@@ -139,7 +143,7 @@ func (e *engine) groupEntry(g nodeID) nodeID {
 	if x.stop != 0 && slices.Contains(members, x.stop) && (checked == 0 || !chooses) {
 		return x.stop
 	}
-	if checked != 0 {
+	if checked != 0 && x.role != platform.RoleToolbar {
 		return checked
 	}
 	return members[0]
@@ -450,6 +454,60 @@ func (e *engine) anchorOf(root nodeID) nodeID {
 		}
 	}
 	return 0
+}
+
+// focusOwned reports whether the keyboard focus is on id, inside it, or
+// in a menu or popover opened from it or from an element inside it: a
+// list keeps its accent while a menu opened from a row has the keys, as
+// the platforms' lists do. A modal layer, as a dialog, takes the keys
+// from it.
+func (e *engine) focusOwned(id nodeID) bool {
+	at := e.focused
+	for range 1000 { // against cycles of anchors
+		if at == 0 || e.n(at).flags&flagRemoved != 0 {
+			return false
+		}
+		if at == id {
+			return true
+		}
+		next := e.n(at).parent
+		if next == 0 {
+			for _, l := range e.layers {
+				if l.root != at {
+					continue
+				}
+				if l.flags&layerModal != 0 {
+					return false
+				}
+				switch {
+				case l.anchor != 0 && e.alive(l.anchor, l.anchorGen):
+					next = l.anchor
+				case l.from != 0 && e.alive(l.from, l.fromGen):
+					next = l.from
+				}
+				break
+			}
+		}
+		at = next
+	}
+	return false
+}
+
+// followFocusOwned tells fn whether the focus is id's (focusOwned) as it
+// moves, for as long as the component calling it lasts.
+func (e *engine) followFocusOwned(id nodeID, fn func(bool)) {
+	st := e.more()
+	if st.owners == nil {
+		st.owners = map[nodeID]func(bool){}
+		e.focusMoved = append(e.focusMoved, func(_, _ nodeID) {
+			for id, fn := range st.owners {
+				on := e.focusOwned(id)
+				e.handle(func() { fn(on) })
+			}
+		})
+	}
+	st.owners[id] = fn
+	reactive.OnCleanup(func() { delete(st.owners, id) })
 }
 
 // leadsTo reports whether id is target, inside it, or in an overlay

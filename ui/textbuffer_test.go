@@ -12,6 +12,8 @@ import (
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/rope"
+
+	"github.com/egoist/mygo/style"
 )
 
 func checkTextTree(t *testing.T, n *rope.Node) {
@@ -136,9 +138,9 @@ func bufferTester(t *testing.T, b *TextBuffer, multi bool) *Tester {
 	t.Helper()
 	tt := NewTester(func() {
 		if multi {
-			TextAreaBuffer(b).Label("field").Style(Style{Width: 380, Height: 120})
+			TextAreaBuffer(b).Label("field").Style(style.Width(380), style.Height(120))
 		} else {
-			TextInputBuffer(b).Label("field").Style(Style{Width: 380})
+			TextInputBuffer(b).Label("field").Style(style.Width(380))
 		}
 	}, 400, 140)
 	if err := tt.Focus("field"); err != nil {
@@ -234,18 +236,17 @@ func TestBufferInputBidiReplacementAndExternalChange(t *testing.T) {
 	b := NewTextBuffer("abc אבג def")
 	tt := bufferTester(t, b, true)
 	ed := editOf(t, tt, "field")
-	ed.SetTextSelection(TextInputRange{Start: 5, End: 5})
+	ed.SetTextSelection(TextInputRange{Start: 6, End: 6})
 	tt.Frame()
 	for range 3 {
 		tt.Key(Shift, KeyRight)
 	}
 	tt.Key(Cmd, KeyC)
-	copied := tt.Clipboard()
-	if copied == "" || !strings.Contains(b.String(), copied) {
+	if copied := tt.Clipboard(); copied != "אב " {
 		t.Fatalf("copied %q", copied)
 	}
 	tt.Type("X")
-	if b.String() != strings.Replace("abc אבג def", copied, "X", 1) {
+	if b.String() != "abc Xגdef" {
 		t.Fatal("bidi replacement", b.String())
 	}
 	b.Replace(0, b.Len(), "external😀")
@@ -276,5 +277,27 @@ func TestBufferInputExternalEditKeepsSnapshots(t *testing.T) {
 	tt.Frame()
 	if editOf(t, tt, "field").doc.String() != "hello world" {
 		t.Fatal("the view did not follow a restore")
+	}
+}
+
+// An input made again of a string in place of one of a buffer edits the
+// string alone.
+func TestBufferInputBindingSwapAndStringCompatibility(t *testing.T) {
+	b := NewTextBuffer("buffer")
+	s := NewSignal("string")
+	indexed := NewSignal(true)
+	tt := NewTester(func() {
+		Show(indexed, func() {
+			TextInputBuffer(b).AutoFocus()
+		}, func() {
+			TextInput(s).AutoFocus()
+		})
+	}, 300, 100)
+	indexed.Set(false)
+	tt.Frame()
+	tt.Key(0, KeyEnd)
+	tt.Type("!")
+	if s.Peek() != "string!" || b.String() != "buffer" {
+		t.Fatalf("typed into the string %q and the buffer %q", s.Peek(), b.String())
 	}
 }

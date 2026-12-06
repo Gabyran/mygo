@@ -1,9 +1,8 @@
 package ui
 
 import (
-	"time"
-
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/style"
 )
 
@@ -14,7 +13,7 @@ import (
 //
 //	ui.Show(offline, func() {
 //		ui.Overlay(func() {
-//			ui.Text("Offline").Style(ui.Style{Position: s.Absolute, Top: 12, Right: 12})
+//			ui.Text("Offline").Style(s.Position(s.Absolute), s.Top(12), s.Right(12))
 //		})
 //	})
 func Overlay(fn func()) {
@@ -23,32 +22,15 @@ func Overlay(fn func()) {
 	c.showLayer(func() bool { return true }, l, func(Element) { fn() })
 }
 
-// overlayMotion is how the theme's overlays come and go: fading in and
-// out as they grow from and shrink to 96%, from their anchor where they
-// have one (AttachedPlacement), in 150 ms. While the system asks for
-// less motion they only fade. The same pointers each time, so that the
-// looks made with it are one style.
-var overlayMotionMade *Style
-
-func overlayMotion() Style {
-	return *looks(&overlayMotionMade, func() *Style {
-		gone := &Style{Opacity: style.Frac(0), Pose: style.Pose{Scale: 0.96}}
-		return &Style{
-			Transition: &Transition{Animation: Animation{Duration: 150 * time.Millisecond}, Opacity: true, Pose: true},
-			Enter:      gone, Exit: gone,
-		}
-	})
-}
-
 // popoverStyle is the look of a popover's panel. The looks of overlays
 // are functions, not variables, which apps without overlays would make as
 // they start.
-func popoverStyle() Style {
-	return Style{
-		Padding: style.Pad(4), Gap: 4, Radius: 8, MinWidth: 120,
-		Background: style.Palette.Background, BorderWidth: 1, BorderColor: style.Palette.Border,
-		Shadow: style.Shadow{Y: 6, Blur: 20, Color: style.RGBA(0, 0, 0, 0.18)},
-	}
+func popoverStyle() style.Attr {
+	return style.Of(
+		style.Padding(4), style.Gap(4), style.Radius(8), style.MinWidth(120),
+		style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+		style.Shadow(style.BoxShadow{Y: 6, Blur: 20, Color: style.RGBA(0, 0, 0, 0.18)}),
+	)
 }
 
 // Popover shows a panel beside anchor while open is true, below it unless
@@ -81,7 +63,7 @@ func Popover(anchor Element, open *Signal[bool], fn func(panel Element), place .
 		place = []Placement{p}
 	}
 	popoverBase(c, anchor, open, func(panel Element) {
-		panel.baseStyle(popoverStyle().With(overlayMotion()))
+		panel.baseStyle(popoverStyle())
 		fn(panel)
 	}, place)
 }
@@ -95,7 +77,7 @@ func Popover(anchor Element, open *Signal[bool], fn func(panel Element), place .
 // goes to the other side. Popover is PopoverBase with the theme's look:
 //
 //	ui.PopoverBase(more, open, func(panel ui.Element) {
-//		panel.Style(ui.Style{Padding: s.Pad(12), Radius: 12, Background: s.Palette.Surface})
+//		panel.Style(s.Padding(12), s.Radius(12), s.Background(s.Palette.Surface))
 //		ui.Text("Shared with 3 people")
 //	}, ui.Placement{Side: ui.SideRight, Offset: 8})
 func PopoverBase(anchor Element, open *Signal[bool], fn func(panel Element), place ...Placement) {
@@ -126,7 +108,7 @@ func popoverBase(c *Context, anchor Element, open *Signal[bool], fn func(panel E
 //
 //	ui.Show(app.unread, func() {
 //		ui.AttachTo(inbox, ui.Placement{Side: ui.SideRight, Offset: 6}, func(panel ui.Element) {
-//			ui.Text("New mail").Style(ui.Style{Padding: s.Pad(4, 8), Radius: 6, Background: s.Palette.Accent})
+//			ui.Text("New mail").Style(s.Padding(4, 8), s.Radius(6), s.Background(s.Palette.Accent))
 //		})
 //	})
 func AttachTo(target Element, place Placement, fn func(panel Element)) {
@@ -157,17 +139,22 @@ func expands(el Element, open func() bool) {
 }
 
 // backdropStyle is the look of a dialog's backdrop, and dialogStyle of
-// its panel.
-func backdropStyle() Style {
-	return Style{Align: style.Center, Justify: style.Center, Padding: style.Pad(24), Background: style.RGBA(0, 0, 0, 0.4)}
+// its panel; backdropBase is a DialogBase's backdrop, which centers its
+// panel.
+func backdropStyle() style.Attr {
+	return style.Of(style.Align(style.Center), style.Justify(style.Center), style.Padding(24), style.Background(style.RGBA(0, 0, 0, 0.4)))
 }
 
-func dialogStyle() Style {
-	return Style{
-		MinWidth: 280, MaxWidth: 560, Padding: style.Pad(20), Gap: 12, Radius: 12,
-		Background: style.Palette.Background, BorderWidth: 1, BorderColor: style.Palette.Border,
-		Shadow: style.Shadow{Y: 12, Blur: 40, Color: style.RGBA(0, 0, 0, 0.25)},
-	}
+func backdropBase() style.Attr {
+	return style.Of(style.Align(style.Center), style.Justify(style.Center))
+}
+
+func dialogStyle() style.Attr {
+	return style.Of(
+		style.MinWidth(280), style.MaxWidth(560), style.Padding(20), style.Gap(12), style.Radius(12),
+		style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+		style.Shadow(style.BoxShadow{Y: 12, Blur: 40, Color: style.RGBA(0, 0, 0, 0.25)}),
+	)
 }
 
 // Dialog shows a panel over the dimmed window while open is true: fn gets
@@ -182,7 +169,7 @@ func dialogStyle() Style {
 // had it as it opened.
 //
 //	ui.Dialog(renaming, func(panel ui.Element) {
-//		ui.Text("Rename").Style(ui.Style{FontWeight: s.Bold})
+//		ui.Text("Rename").Style(s.FontWeight(s.Bold))
 //		ui.TextInput(name).OnSubmit(func() { renaming.Set(false) })
 //	})
 func Dialog(open *Signal[bool], fn func(panel Element)) {
@@ -195,14 +182,19 @@ func Dialog(open *Signal[bool], fn func(panel Element)) {
 
 // DialogBase shows a dialog without a look while open is true, as Dialog
 // does: a backdrop over the window, which takes the pointer, holding a
-// panel, which fn gets with it, to style, and fills. A press on the
-// backdrop or Escape sets open to false. It keeps the keyboard as Dialog
-// does, and assistive technology sees only the dialog. Dialog is
-// DialogBase with the theme's look: a dimmed backdrop centering a panel.
+// panel, which fn gets with it, to style, and fills. The backdrop centers
+// the panel, unless its style places it otherwise (its Align and
+// Justify, as a sheet at the bottom), and fades in and out with the
+// panel when the panel's style comes and goes with a Transition (Enter,
+// Exit). A press on the backdrop or Escape sets open to false. It keeps
+// the keyboard as Dialog does, and assistive technology sees only the
+// dialog. fn runs each time it opens, making the panel's content anew,
+// which goes as it closes. Dialog is DialogBase with the theme's look: a
+// dimmed backdrop centering a panel.
 //
 //	ui.DialogBase(open, func(backdrop, panel ui.Element) {
-//		backdrop.Style(ui.Style{Justify: s.End, Background: s.RGBA(0, 0, 0, 0.3)})
-//		panel.Style(ui.Style{Padding: s.Pad(16), Background: s.Palette.Background, Radius: 16})
+//		backdrop.Style(s.Justify(s.End), s.Background(s.RGBA(0, 0, 0, 0.3)))
+//		panel.Style(s.Padding(16), s.Background(s.Palette.Background), s.Radius(16))
 //		ui.Text("Share")
 //	})
 func DialogBase(open *Signal[bool], fn func(backdrop, panel Element)) {
@@ -213,25 +205,66 @@ func DialogBase(open *Signal[bool], fn func(backdrop, panel Element)) {
 	})
 }
 
-// dialog shows a modal layer: a backdrop over the window, holding a panel
-// that fn fills, with the theme's look when look is set.
+// DialogFor shows a Dialog for each value item holds but its zero
+// value, as the item being edited: fn gets the value and the panel, and
+// makes the content from the value, which it keeps as the dialog closes.
+// A press outside the panel or Escape sets item to its zero value, and
+// setting it so closes the dialog. Another value while it shows closes
+// the dialog and opens one for the new value. A pointer, an ID or an
+// index item is nil, "" or 0 while nothing shows.
+//
+//	editing := ui.NewSignal[*Contact](nil)
+//	ui.DialogFor(editing, func(c *Contact, panel ui.Element) {
+//		ui.Text("Edit " + c.Name).Style(s.FontWeight(s.Bold))
+//		ui.Button("Done").OnClick(func() { editing.Set(nil) })
+//	})
+//	ui.Button("Edit").OnClick(func() { editing.Set(contact) })
+func DialogFor[T comparable](item *Signal[T], fn func(v T, panel Element)) {
+	c := cur()
+	var zero T
+	l := &layer{flags: layerModal | layerFill | layerOutside | layerEscape, dismiss: func() { item.Set(zero) }}
+	if c.parent != 0 {
+		l.from, l.fromGen = c.parent, c.e.n(c.parent).gen
+	}
+	reactive.NewWatch(item.Get, func(v, _ T) {
+		if v == zero {
+			return
+		}
+		c.pushLayer(l, dialogPanel(c, l, true, func(back, panel Element) {
+			panel.Role(RoleDialog)
+			fn(v, panel)
+		}))
+		reactive.OnCleanup(func() { c.e.popLayer(l) })
+	}, func(a, b T) bool { return a == b })
+}
+
+// dialog shows a modal layer: a backdrop over the window, centering a
+// panel that fn fills, with the theme's look when look is set.
 func dialog(c *Context, open *Signal[bool], flags layerFlags, look bool, fn func(back, panel Element)) {
 	l := &layer{flags: flags, dismiss: func() { open.Set(false) }}
-	c.showLayer(open.Get, l, func(back Element) {
+	c.showLayer(open.Get, l, dialogPanel(c, l, look, fn))
+}
+
+// dialogPanel makes a dialog's layer, l, under back: a backdrop centering
+// a panel that fn fills, with the theme's look when look is set.
+func dialogPanel(c *Context, l *layer, look bool, fn func(back, panel Element)) func(back Element) {
+	return func(back Element) {
 		panel := c.add(kindBox)
+		backdrop := backdropBase
 		if look {
-			back.baseStyle(backdropStyle())
-			panel.baseStyle(dialogStyle().With(overlayMotion()))
+			backdrop = backdropStyle
+			panel.baseStyle(dialogStyle())
 		}
+		back.baseStyle(backdrop())
 		l.panel = panel.id
 		panel.Children(func() { fn(back, panel) })
-		if m := c.e.motion; m != nil && look {
+		if m := c.e.motion; m != nil {
 			// The backdrop fades in and out as the panel comes and goes.
 			if fade, ok := m.fadeWith(c.e.style(panel.id)); ok {
-				back.baseStyle(backdropStyle().With(fade))
+				back.baseStyle(backdrop(), fade)
 			}
 		}
-	})
+	}
 }
 
 // AlertButton is a button of an AlertDialog: its label, whether it does
@@ -247,14 +280,16 @@ type AlertButton struct {
 // AlertDialog asks about something important over the window while open
 // is true: a title, a message and buttons, the last that is not
 // Destructive being the default, in the accent color, with the focus,
-// which Enter clicks. A click on a button runs its OnClick and closes the
-// alert; Escape closes it choosing no button. A press outside it does
-// nothing.
+// which Enter clicks; with none that is not, the alert holds the focus,
+// and Enter clicks none. A click on a button runs its OnClick and closes
+// the alert; Escape closes it choosing no button. A press outside it
+// does nothing. It keeps inside a narrow window, its buttons wrapping onto
+// more lines and a label too long for it cut short.
 //
 //	ui.AlertDialog(asking, "Move “Notes” to the Trash?", "You can put it back from the Trash.",
 //		ui.AlertButton{Label: "Cancel"},
 //		ui.AlertButton{Label: "Move to Trash", OnClick: app.trash})
-func AlertDialog(open *Signal[bool], title, message string, buttons ...AlertButton) {
+func AlertDialog[T, M StringValue](open *Signal[bool], title T, message M, buttons ...AlertButton) {
 	c := cur()
 	def := -1
 	for i, b := range buttons {
@@ -263,13 +298,33 @@ func AlertDialog(open *Signal[bool], title, message string, buttons ...AlertButt
 		}
 	}
 	dialog(c, open, layerModal|layerFill|layerEscape|layerSwallow, true, func(back, panel Element) {
-		panel.Role(RoleAlertDialog).Label(title).Style(Style{MaxWidth: 420})
-		c.e.x(panel.id).desc = message
-		Text(title).Style(Style{FontWeight: style.Bold, FontSize: c.Theme().FontSize + 2})
-		if message != "" {
-			Text(message).Style(Style{TextColor: style.Palette.TextMuted})
+		size := c.Size()
+		panel.Role(RoleAlertDialog).Label(title).Style(style.Dynamic(func() style.Attr {
+			// Within the room the window leaves inside the backdrop's
+			// padding, its least width too.
+			room := max(size.Get().Width-48, 0)
+			return style.Of(style.MinWidth(min(280, room)), style.MaxWidth(min(420, room)))
+		}))
+		bindString(message, func(s string) {
+			c.e.x(panel.id).desc = s
+			c.e.mark(panel.id, dirtyAccess)
+		})
+		if def < 0 && len(buttons) > 0 {
+			// No default: the alert holds the focus, which would go to
+			// its first button, so that Enter clicks none; as a page
+			// holds it, without a ring and out of Tab's way.
+			panel.TabStop(false).FocusRing(false)
+			c.e.setFocus(panel.id, false)
 		}
-		Row().Style(Style{Gap: 8, Justify: style.End, Padding: style.Pad(8, 0, 0, 0)}).Children(func() {
+		Text(title).Style(style.FontWeight(style.Bold), style.FontSize(c.Theme().FontSize+2))
+		if m, ok := any(message).(string); !ok || m != "" {
+			// Hidden while it says nothing.
+			msg := Text(message).Style(style.TextColor(style.Palette.TextMuted))
+			if !ok {
+				bindString(message, func(s string) { msg.Hidden(s == "") })
+			}
+		}
+		Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
 			for i, b := range buttons {
 				var el Element
 				if i == def {
@@ -277,8 +332,9 @@ func AlertDialog(open *Signal[bool], title, message string, buttons ...AlertButt
 				} else {
 					el = Button(b.Label)
 				}
+				el.Style(style.MaxWidth(style.Fill))
 				if b.Destructive {
-					el.Style(Style{TextColor: style.Palette.Danger})
+					el.Style(style.TextColor(style.Palette.Danger))
 				}
 				el.OnClick(func() {
 					open.Set(false)

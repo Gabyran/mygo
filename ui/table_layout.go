@@ -18,6 +18,9 @@ type tableCore struct {
 	e    *engine
 	c    *Context
 	cols []TableColumn
+	// owner is the table's element, whose OnChange runs as the user
+	// moves, widens or fits a column.
+	owner nodeID
 	// lay is the order and the widths the user gave the columns, saved
 	// the signal Columns gave, written as a gesture ends.
 	lay   TableLayout
@@ -267,11 +270,13 @@ func (t *tableCore) setWidth(j int, w float32) {
 	t.changed()
 }
 
-// commit tells the app the layout the user gave the columns (Columns).
+// commit tells the app the layout the user gave the columns (Columns),
+// and runs the table's OnChange.
 func (t *tableCore) commit() {
 	if t.saved != nil {
 		t.saved.Set(t.lay.clone())
 	}
+	t.e.userChanged(t.owner)
 }
 
 // setPadY sets the padding of the rows' cells above and below for rows
@@ -285,20 +290,23 @@ func (t *tableCore) setPadY(h float32) {
 
 // cellStyle returns the style of the cells of column j: the header's, or
 // with the rows' padding.
-func (t *tableCore) cellStyle(j int) Style {
-	var justify style.Align
+func (t *tableCore) cellStyle(j int) [2]style.Attr {
+	var justify style.Alignment
 	switch t.cols[j].Align {
 	case style.Center:
 		justify = style.Center
 	case style.End:
 		justify = style.End
 	}
-	return tableCellStyle.With(Style{Justify: justify})
+	return [2]style.Attr{tableCellStyle.get(), style.Justify(justify)}
 }
 
-// rowCellStyle returns the style of the rows' cells of column j.
-func (t *tableCore) rowCellStyle(j int) Style {
-	return t.cellStyle(j).With(Style{Padding: style.Pad(t.padY, 10)})
+// rowCellStyle returns the style of the rows' cells of column j: on one
+// line in rows of a height given, wrapping in rows as high as their
+// cells.
+func (t *tableCore) rowCellStyle(j int) [4]style.Attr {
+	c := t.cellStyle(j)
+	return [4]style.Attr{c[0], c[1], style.Padding(t.padY, 10), style.NoWrap(t.padY == 0)}
 }
 
 // cellMade notes cell id, made for column j in strip s.
@@ -353,7 +361,7 @@ func (t *tableCore) newStrip(holder nodeID, header bool) *tableStrip {
 	if t.frozen {
 		c := t.c
 		c.in(holder, 0, func() {
-			w := c.add(kindBox).baseStyle(Style{Overflow: style.Clip})
+			w := c.add(kindBox).baseStyle(style.Overflow(style.Clip))
 			s.wrap = w.id
 			w.Placer(tableWrap{s})
 		})
@@ -511,9 +519,9 @@ func (t *tableCore) placeNode(id nodeID, x, y, w, h float32) {
 func (s *tableStrip) placeEdges(rtl bool) {
 	t := s.t
 	e := t.e
-	st := e.styles.intern(tableEdgeLTR)
+	st := e.styles.styleID(tableEdgeLTR.get())
 	if rtl {
-		st = e.styles.intern(tableEdgeRTL)
+		st = e.styles.styleID(tableEdgeRTL.get())
 	}
 	last := len(t.ord) - 1
 	for j, id := range s.edges {
@@ -704,7 +712,9 @@ func (w tableWrap) Place(float32, float32) {
 // the columns part.
 func (t *tableCore) edge(c *Context, j int) {
 	e := t.e
-	el := c.add(kindBox).baseStyle(tableEdgeLTR)
+	// Dragged by the pointer alone, it is nothing to assistive
+	// technology, which reads the header around it as a whole.
+	el := c.add(kindBox).baseStyle(tableEdgeLTR.get()).AccessHidden(true)
 	t.head.edges[j] = el.id
 	el.Draw(func(p *Painter, r Rect) {
 		x := r.X + r.W - 1
@@ -755,8 +765,17 @@ func (t *tableCore) edgePointer(j int, ev PointerEvent) {
 		t.setWidth(j, r.from+dx)
 	case PointerRelease, PointerCancel:
 		if r.on && r.col == j {
-			was := r.was
+			was, from := r.was, r.from
 			*r = tableResize{}
+			if w, ok := t.width(j); !ok || w == from {
+				// The column is as it was: the widths the press gave the
+				// columns before it go too, and nothing changed.
+				if !t.lay.Equal(was) {
+					t.lay = was
+					t.changed()
+				}
+				return
+			}
 			if !t.lay.Equal(was) {
 				t.commit()
 			}
@@ -779,8 +798,11 @@ func (t *tableCore) fit(j int) {
 	for _, s := range t.strips {
 		measure(s.cells[j])
 	}
+	ver := t.ver
 	t.setWidth(j, w)
-	t.commit()
+	if t.ver != ver {
+		t.commit()
+	}
 }
 
 // headPointer moves column j as its header is dragged past the middle of
@@ -807,7 +829,7 @@ func (t *tableCore) headPointer(j int, ev PointerEvent) {
 			e.pressTaken = true
 			if id := t.head.cells[j]; id != 0 {
 				// Pressed, and drawn above the headers it goes over.
-				e.setStyle(id, e.styles.intern(e.styles.get(e.n(id).base).With(Style{Background: style.Palette.SurfacePressed, ZIndex: 1})))
+				e.setStyle(id, e.styles.with(e.n(id).base, style.Background(style.Palette.SurfacePressed), style.ZIndex(1)))
 			}
 		}
 		sign := float32(1)

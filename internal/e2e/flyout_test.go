@@ -94,7 +94,7 @@ func TestNativeFlyoutClickKeepsKeyboard(t *testing.T) {
 	eventually(t, "the parent focused", parent.IsFocused)
 	anchor := mygo.Rectangle{X: 10, Y: 10, Width: 20, Height: 20}
 	fl := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: anchor, Width: 200, Height: 120, Content: ui.View(func() {
-		ui.Box().Style(ui.Style{Width: style.Fill, Height: style.Fill, Background: style.RGB(255, 204, 0)}).
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 204, 0))).
 			OnClick(func() { clicks.Add(1) }).Draw(countFrames(&frames))
 	})})
 	defer fl.Destroy()
@@ -118,12 +118,8 @@ func TestNativeFlyoutClickKeepsKeyboard(t *testing.T) {
 // eventuallyAt waits for a flyout to be at the bounds want returns.
 func eventuallyAt(t *testing.T, what string, fl *mygo.Window, want func() mygo.Rectangle) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for fl.Bounds() != want() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s: at %+v, not %+v", what, fl.Bounds(), want())
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !wait.Poll(func() bool { return fl.Bounds() == want() }) {
+		t.Fatalf("%s never happened (waited %v): at %+v, not %+v", what, wait.Guard, fl.Bounds(), want())
 	}
 }
 
@@ -267,7 +263,7 @@ func TestFlyoutToggle(t *testing.T) {
 	}
 	view := func() {
 		ui.Box().Children(func() {
-			ui.Button("Toggle").Style(ui.Style{Width: 120, Height: 30}).OnClick(toggle)
+			ui.Button("Toggle").Style(style.Width(120), style.Height(30)).OnClick(toggle)
 		})
 	}
 	drawn := make(chan struct{}, 1)
@@ -277,17 +273,9 @@ func TestFlyoutToggle(t *testing.T) {
 		parent.Show()
 	})
 	defer parent.Destroy()
-	wait := func(ch chan struct{}, what string) {
-		t.Helper()
-		select {
-		case <-ch:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("timed out waiting for %s", what)
-		}
-	}
 	// built lets what the clicks the hooks handled posted run.
 	built := func() { mygo.RunOnMain(func() {}) }
-	wait(drawn, "the parent drawn")
+	wait.For(t, "the parent drawn", drawn)
 	parent.Focus()
 	eventually(t, "the parent focused", parent.IsFocused)
 	// The button lays out at the top-left of the window.
@@ -295,7 +283,7 @@ func TestFlyoutToggle(t *testing.T) {
 		if !appClick(parent, 60, 15) {
 			t.Skip("clicks not available on this platform")
 		}
-		wait(opened, "the flyout opened")
+		wait.For(t, "the flyout opened", opened)
 		// A user clicks again once the flyout shows, with the keyboard.
 		eventually(t, "the flyout focused", func() bool { return shown.Load().IsFocused() || len(closed) > 0 })
 		select {
@@ -305,7 +293,7 @@ func TestFlyoutToggle(t *testing.T) {
 		default:
 		}
 		closing(parent, 60, 15)
-		wait(closed, "the flyout closed")
+		wait.For(t, "the flyout closed", closed)
 		built()
 		select {
 		case <-opened:

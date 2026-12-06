@@ -7,11 +7,11 @@
 `ui.Element` 的存续时间与元素留在窗口中的时间相同。把它保存在变量中，或用 `Ref` 保存，以便在处理器中访问它（`Focus`、`Bounds`、`Focused`、`FocusWithin`、`Valid`）；元素被移除后，它的方法不再起作用。
 
 ```go
-var cardStyle = ui.Style{
-	Padding: s.Pad(12),
-	Radius:  8,
-	Hover:   &ui.Style{Background: s.Palette.SurfaceHover},
-}
+var cardStyle = s.Of(
+	s.Padding(12),
+	s.Radius(8),
+	s.Hover(s.Background(s.Palette.SurfaceHover)),
+)
 
 ui.Column().Style(cardStyle).Focusable().OnPointer(func(ev ui.PointerEvent) {
 	if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
@@ -23,8 +23,8 @@ ui.Column().Style(cardStyle).Focusable().OnPointer(func(ev ui.PointerEvent) {
 ## 指针
 
 - **`OnClick(func())`** 在元素内松开主按钮时运行，在元素具有焦点时按 Enter 或 Space 时运行（非文本元素），或在被辅助技术激活时运行。
-- **`OnHover(func(in bool))`** 在指针进入元素时以 `true` 运行，离开时以 `false` 运行。如果只是悬停时的外观变化，最好在 `ui.Style` 上使用 `Hover: &ui.Style{...}`，它不需要处理器或绑定。
-- **`OnPointer(func(ui.PointerEvent))`** 在按下、移动和松开时运行（`PointerPress`、`PointerMove`、`PointerRelease`、`PointerCancel`）。按下元素会捕获指针，直到松开或取消。`PointerEvent` 带有元素盒子中的 `X` 和 `Y`、`Window`（`ui.Point`）、`Button`（0 为主按钮，1 为辅助按钮，2 为中键）、`Clicks`（1 为单击，2 为双击，……）和 `Mods`。被取消的按下（`PointerCancel`，例如系统或菜单抢走了指针）不会触发 `OnClick`。`Pointer` 说明是哪种设备（`ui.PointerMouse`、`ui.PointerPen`、`ui.PointerTouch`），`Pressure` 说明按得多重，从 0 到 1：笔自己的压力，无法感知压力的设备为 0.5，松开后为 0，与 Web 的 `PointerEvent.pressure` 相同。
+- **`OnHover(func(in bool))`** 在指针进入元素时以 `true` 运行，离开时以 `false` 运行。如果只是悬停时的外观变化，最好在样式中使用 `s.Hover(…)`，它不需要处理器或绑定。指针按住一个元素时，按下时它所在的那些元素（例如按钮外围的行）只在指针位于其上时保持悬停，与 CSS 一致，其他元素都不会悬停：拖过其他元素不会点亮它们。
+- **`OnPointer(func(ui.PointerEvent))`** 在按下、移动和松开时运行（`PointerPress`、`PointerMove`、`PointerRelease`、`PointerCancel`）。按下元素会捕获指针，直到松开或取消。`PointerEvent` 带有元素盒子中的 `X` 和 `Y`、`Window`（`ui.Point`）、`Button`（0 为主按钮，1 为辅助按钮，2 为中键；按下后的移动带有按下的那个按钮）、`Clicks`（1 为单击，2 为双击，……）和 `Mods`。被取消的按下（`PointerCancel`，例如系统或菜单抢走了指针）不会触发 `OnClick`。`Pointer` 说明是哪种设备（`ui.PointerMouse`、`ui.PointerPen`、`ui.PointerTouch`），`Pressure` 说明按得多重，从 0 到 1：笔自己的压力，无法感知压力的设备为 0.5，松开后为 0，与 Web 的 `PointerEvent.pressure` 相同。传给自己处理指针的控件（滑块、`Draggable`、基础控件）时，它在控件自己的处理器之前运行，控件自己的处理器仍然运行，如同 Base UI 把应用的处理器与组件自己的处理器合并：带有 `OnPointer` 的滑块仍然可以拖动。同一元素上有两个 `OnPointer` 时，后给的先运行。
 - **`OnPointerMove(func(x, y float32))`** 在未按下的指针移过元素或其子元素时运行（指针静止时修饰键变化也会再次运行），`(x, y)` 位于元素的盒子中。
 - **`c.Modifiers()`** 返回截至上一个输入事件时按住的修饰键（`ui.Shift`、`ui.Ctrl`、`ui.Alt`、`ui.Super`、`ui.Cmd`）。
 - **`OnPressOutside(func())`** 在指针于元素、其子元素以及附着在它们上的浮层之外按下时运行（对于浮层中的元素，浮层所附着的元素也不算外部）；这次按下会继续交给指针下的东西。**`OnPressInside(func())`** 在内部按下时运行，但不会从被按下的东西那里拿走这次按下。
@@ -32,14 +32,14 @@ ui.Column().Style(cardStyle).Focusable().OnPointer(func(ev ui.PointerEvent) {
 
 元素把指针事件交给指针下最内层的目标：可单击的行中的按钮接收它自己的单击。辅助单击（或 macOS 上按住 Control 单击）打开最内层的 `ContextMenu` 或 `PopoverMenu`。
 
-`PassThrough()` 让指针穿过元素到达它下面的东西，而它的子元素照常接收指针，就像画布上方浮动的一层控件；`IgnoreInput(true)` 则让指针也穿过子元素。`HitTest(func(x, y float32, r ui.Rect) bool)` 让元素只在 `fn` 认可的地方接收指针，与 SVG 的 `pointer-events: visiblePainted` 相同，这样圆环、饼图的扇区或地图的区域只在它绘制的地方接收按下、悬停和光标：
+`PassThrough(true)` 让指针穿过元素到达它下面的东西，而它的子元素照常接收指针，就像画布上方浮动的一层控件；`IgnoreInput(true)` 则让指针也穿过子元素。两者也接受函数、signal 或 memo 并跟随它，例如关闭期间让指针穿过的一层：`PassThrough(func() bool { return !open.Get() })`。`HitTest(func(x, y float32, r ui.Rect) bool)` 让元素只在 `fn` 认可的地方接收指针，与 SVG 的 `pointer-events: visiblePainted` 相同，这样圆环、饼图的扇区或地图的区域只在它绘制的地方接收按下、悬停和光标：
 
 ```go
 ring := func(r ui.Rect) *ui.Path {
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	return new(ui.Path).Circle(cx, cy, r.W/2).Circle(cx, cy, r.W/2-12).FillRule(ui.EvenOdd)
 }
-ui.Box().Style(ui.Style{Width: 120, Height: 120}).
+ui.Box().Style(s.Width(120), s.Height(120)).
 	Draw(func(p *ui.Painter, r ui.Rect) { p.FillPath(ring(r), accent) }).
 	HitTest(func(x, y float32, r ui.Rect) bool { return ring(r).Contains(x, y) }).
 	OnClick(choose)
@@ -48,7 +48,7 @@ ui.Box().Style(ui.Style{Width: 120, Height: 120}).
 ```go
 var last ui.Point
 panning := false
-ui.Box().Style(ui.Style{Grow: 1}).OnPointer(func(ev ui.PointerEvent) {
+ui.Box().Style(s.Grow(1)).OnPointer(func(ev ui.PointerEvent) {
 	switch ev.Kind {
 	case ui.PointerPress:
 		if ev.Button == 2 {
@@ -72,7 +72,7 @@ ui.Box().Style(ui.Style{Grow: 1}).OnPointer(func(ev ui.PointerEvent) {
 `Focusable()` 让元素在单击时获得焦点，并把它放进 Tab / Shift+Tab 的顺序中。用键盘移动焦点时会绘制焦点环，并让外围的滚动容器滚动到刚好显示该元素。
 
 - `el.Focus()` 把键盘焦点移到 `el`。
-- `el.Focused()` 报告 `el` 当前是否具有焦点；`el.FocusWithin()` 报告 `el` 或其后代是否具有焦点。
+- `el.Focused()` 报告 `el` 当前是否具有焦点；`el.FocusWithin()` 报告 `el` 或其后代是否具有焦点，`el.FocusVisible()` 报告 `el` 的焦点是否来自键盘。在绑定、memo 或 effect 中读取时，它们会跟踪焦点：焦点到来或离开时它会重新运行。只为焦点设置样式时，使用属性 `s.Focused` 和 `s.FocusVisible`。
 - `el.OnFocus(func(in bool))` 在 `el` 获得或失去焦点时运行。
 - `el.Disabled(v)` 在 `v` 为 true 时让元素不再接收焦点和输入。
 - 元素具有焦点时按 Escape 会让它失去焦点（如果没有其他东西先处理 Escape，例如关闭浮层）。
@@ -128,7 +128,7 @@ ui.Shortcut(ui.Cmd, ui.KeyS, save)
 
 ## 元素上的按键
 
-`Element.OnKey(func(ui.KeyEvent) bool)` 在元素或其后代具有焦点时接收按键，从具有焦点的元素向上冒泡到其祖先。返回 `true` 消耗该键，返回 `false` 则让它继续冒泡到父元素、快捷键和 Tab 导航。
+`Element.OnKey(func(ui.KeyEvent) bool)` 在元素或其后代具有焦点时接收按键，从具有焦点的元素向上冒泡到其祖先。返回 `true` 消耗该键，返回 `false` 则让它继续冒泡到父元素、快捷键和 Tab 导航。传给自己处理按键的控件（如滑块）时，它先运行，它返回 `false` 的按键继续交给控件自己的处理器：返回 `true` 可以让控件收不到这个键。
 
 `Element.OnKeyUp(func(ui.KeyEvent) bool)` 以同样方式接收按键松开（例如游戏跟踪按住的键）。
 
@@ -142,7 +142,7 @@ ui.Shortcut(ui.Cmd, ui.KeyS, save)
 - `Mods`（`ui.Modifiers`）和 `Repeat`（`bool`）。
 
 ```go
-ui.Box().Style(ui.Style{Grow: 1}).Focusable().
+ui.Box().Style(s.Grow(1)).Focusable().
 	OnKey(func(ev ui.KeyEvent) bool {
 		if ev.Physical == ui.KeyW && !ev.Repeat {
 			moveForward(true)
@@ -169,7 +169,7 @@ ui.Box().Style(ui.Style{Grow: 1}).Focusable().
 - `Element.OnPinch(func(ui.Pinch))` 在触控板或触摸屏上双指捏合时运行（`X`、`Y`、`Scale`、`Rotation`）。
 
 ```go
-ui.Box().Style(ui.Style{Width: s.Fill, Height: s.Fill}).
+ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).
 	OnPinch(func(pn ui.Pinch) { zoomAt(pn.X, pn.Y, pn.Scale) }).
 	OnScroll(func(ev ui.ScrollEvent) bool {
 		dx, dy := ev.Distance()
@@ -195,12 +195,12 @@ bool))` 在文件悬停于目标上方时通知：
 ```go
 over := ui.NewSignal(false)
 ui.Column().
-	Style(func() ui.Style {
+	Style(s.Dynamic(func() s.Attr {
 		if over.Get() {
-			return dropStyle.With(ui.Style{BorderWidth: 2, BorderColor: s.Palette.Accent})
+			return s.Of(dropStyle, s.BorderWidth(2), s.BorderColor(s.Palette.Accent))
 		}
 		return dropStyle
-	}).
+	})).
 	OnFileDragOver(over.Set).
 	OnFileDrop(func(files []string) { loadFiles(files) })
 ```

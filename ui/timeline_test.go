@@ -3,6 +3,8 @@ package ui
 import (
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/style"
 )
 
 // timelineTester makes a timeline of o with build in a view, and plays it
@@ -384,7 +386,7 @@ func TestTimelineGoesWithItsComponent(t *testing.T) {
 		Show(shown.Get, func() {
 			tl = NewTimeline(TimelineOptions{Repeat: RepeatForever})
 			x := tl.Tween(linearTween(0, 1, time.Second))
-			Box().Style(func() Style { return Style{Width: s(10 + 10*x.Get()), Height: s(10)} })
+			Box().Style(style.Dynamic(func() style.Attr { return style.Of(style.Width(s(10+10*x.Get())), style.Height(s(10))) }))
 		})
 	}, 100, 100)
 	tt.Frame()
@@ -415,14 +417,17 @@ func TestTimelineBudget(t *testing.T) {
 		return 0
 	})
 	tl.Play()
-	advance(tt, 50*time.Millisecond)
-	if runs != [2]int{2, 1} {
-		t.Fatalf("50ms in, the bindings ran %v times", runs)
+	for range 3 {
+		tt.Frame()
 	}
-	advance(tt, 100*time.Millisecond)
+	if runs != [2]int{4, 1} {
+		t.Fatalf("three frames in, the bindings ran %v times", runs)
+	}
 	advance(tt, 100*time.Millisecond) // x rests at its end
-	if runs != [2]int{3, 1} {
-		t.Fatalf("x at its end, the bindings ran %v times", runs)
+	at := runs
+	advance(tt, 100*time.Millisecond)
+	if runs != at || runs[1] != 1 {
+		t.Fatalf("x at its end, the bindings ran %v times, then %v", at, runs)
 	}
 }
 

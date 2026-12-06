@@ -75,7 +75,7 @@ func checkRows[T any, K comparable](t *testing.T, l *ListElement[T, K]) {
 	_ = pl
 	top, bottom := view.Y+pt, view.Y+view.H-pb
 	first, last := 0, len(idx)-1
-	for first < last && boxes[first].Y+boxes[first].H <= top {
+	for first < last && boxes[first].Y+boxes[first].H+gap <= top {
 		first++
 	}
 	if boxes[first].Y > top+0.01 {
@@ -100,7 +100,7 @@ func TestListMakesOnlyTheRowsInView(t *testing.T) {
 	var l *ListElement[int, int]
 	tt := NewTester(func() {
 		l = List(ints(1_000_000), self, textRow).RowHeight(20)
-	}, 300, 408) // a view of 400 within the padding: 20 rows
+	}, 300, 400) // a view of 400: 20 rows
 	if n := len(l.v.rows); n != 20+virtualOverscan {
 		t.Errorf("%d rows made of a million, want the 20 in view and %d below", n, virtualOverscan)
 	}
@@ -120,7 +120,7 @@ func TestListScrollMakesOnlyTheRowsComing(t *testing.T) {
 	var l *ListElement[int, int]
 	made := 0
 	tt := NewTester(func() {
-		Column().Style(Style{Height: style.Fill}).Children(func() {
+		Column().Style(style.Height(style.Fill)).Children(func() {
 			Text("Header")
 			l = List(ints(1_000_000), self, func(i int, r ListRow) {
 				made++
@@ -175,8 +175,8 @@ func TestListVariableHeights(t *testing.T) {
 	var l *ListElement[int, int]
 	tt := NewTester(func() {
 		l = List(ints(10000), self, func(i int, r ListRow) {
-			Box().Style(Style{Height: style.Px(varied(i))}).Children(func() { Textf("Row %d", i) })
-		}).Style(Style{Padding: style.Pad(0)})
+			Box().Style(style.Height(varied(i))).Children(func() { Textf("Row %d", i) })
+		}).Style(style.Padding(0))
 	}, 300, 400)
 	if first, last := l.Visible(); first != 0 || last < 10 {
 		t.Fatalf("shows rows %d to %d", first, last)
@@ -216,8 +216,8 @@ func TestListFillsTheFirstFrame(t *testing.T) {
 	var l *ListElement[int, int]
 	NewTester(func() {
 		l = List(ints(1000), self, func(i int, r ListRow) {
-			Box().Style(Style{Height: 3})
-		}).Style(Style{Padding: style.Pad(0)}).RowStyle(Style{Padding: style.Pad(0)})
+			Box().Style(style.Height(3))
+		}).Style(style.Padding(0)).RowStyle(style.Padding(0))
 	}, 300, 400)
 	if first, last := l.Visible(); first != 0 || last < 133 {
 		t.Errorf("the first frame shows rows %d to %d of 3 DIPs in 400", first, last)
@@ -232,7 +232,7 @@ func TestListHugeScrollsByFractions(t *testing.T) {
 	items := ints(n)
 	var l *ListElement[int, int]
 	tt := NewTester(func() {
-		l = List(items, self, func(i int, r ListRow) {}).RowHeight(20).Style(Style{Padding: style.Pad(0)})
+		l = List(items, self, func(i int, r ListRow) {}).RowHeight(20).Style(style.Padding(0))
 	}, 300, 400)
 	l.ScrollTo(n/2, style.Start)
 	tt.Frame()
@@ -265,12 +265,12 @@ func TestListScrollTo(t *testing.T) {
 	var l *ListElement[int, int]
 	tt := NewTester(func() {
 		l = List(ints(1000), self, func(i int, r ListRow) {
-			Box().Style(Style{Height: style.Px(varied(i))})
-		}).Style(Style{Padding: style.Pad(0)})
+			Box().Style(style.Height(varied(i)))
+		}).Style(style.Padding(0))
 	}, 300, 400)
 	for _, c := range []struct {
 		row   int
-		align style.Align
+		align style.Alignment
 	}{{500, style.Start}, {700, style.End}, {300, style.Center}, {999, style.Start}, {0, style.End}, {42, 0}} {
 		l.ScrollTo(c.row, c.align)
 		tt.Frame()
@@ -312,7 +312,7 @@ func TestListKeepsPlaceAsRowsComeAbove(t *testing.T) {
 	tt := NewTester(func() {
 		l = List(items, func(m msg) int { return m.id }, func(m msg, r ListRow) {
 			made[m.id]++
-			Box().Style(Style{Height: 30}).Children(func() { Textf("Item %d", m.id) })
+			Box().Style(style.Height(30)).Children(func() { Textf("Item %d", m.id) })
 		})
 	}, 300, 400)
 	l.ScrollTo(100, style.Start)
@@ -373,7 +373,7 @@ func TestListSelection(t *testing.T) {
 	var l *ListElement[int, int]
 	tt := NewTester(func() {
 		l = List(ints(500), self, func(i int, r ListRow) {
-			Box().Style(Style{Height: style.Px(varied(i))}).Children(func() { Textf("Row %d", i) })
+			Box().Style(style.Height(varied(i))).Children(func() { Textf("Row %d", i) })
 		}).Select(sel).OnActivate(func(i int) { activated = append(activated, i) })
 	}, 300, 400)
 	if err := tt.Click("Row 2"); err != nil {
@@ -392,11 +392,11 @@ func TestListSelection(t *testing.T) {
 		}
 	}
 	tt.Key(0, KeyEnd)
-	if r, _ := rowBox(l, 499); sel.Peek() != 499 || r.Y+r.H != view.Y+view.H-4 {
+	if r, _ := rowBox(l, 499); sel.Peek() != 499 || r.Y+r.H != view.Y+view.H {
 		t.Errorf("End chose %d, the last row ends at %v", sel.Peek(), r.Y+r.H)
 	}
 	tt.Key(0, KeyHome)
-	if r, _ := rowBox(l, 0); sel.Peek() != 0 || r.Y != 4 {
+	if r, _ := rowBox(l, 0); sel.Peek() != 0 || r.Y != view.Y {
 		t.Errorf("Home chose %d, the first row is at %v", sel.Peek(), r.Y)
 	}
 	tt.Key(0, KeyUp)
@@ -406,8 +406,11 @@ func TestListSelection(t *testing.T) {
 	tt.Key(0, KeyEnter)
 	tt.Key(0, KeyDown)
 	r, _ := rowBox(l, 1)
-	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(r.X + 5), Y: float64(r.Y + 5), Clicks: 2})
-	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(r.X + 5), Y: float64(r.Y + 5)})
+	// A double click: its first click, then its second.
+	for clicks := 1; clicks <= 2; clicks++ {
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(r.X + 5), Y: float64(r.Y + 5), Clicks: clicks})
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(r.X + 5), Y: float64(r.Y + 5)})
+	}
 	tt.Frame()
 	if !slices.Equal(activated, []int{0, 1}) {
 		t.Errorf("activated %v, want Enter on row 0 and a double click on row 1", activated)
@@ -607,7 +610,7 @@ func TestListSizedByItsRows(t *testing.T) {
 	items := NewSignalFunc(ints(3), nil)
 	var l *ListElement[int, int]
 	tt := NewTester(func() {
-		l = List(items, self, textRow).RowHeight(20).Style(Style{Grow: -1, Padding: style.Pad(0)})
+		l = List(items, self, textRow).RowHeight(20).Style(style.Grow(-1), style.Padding(0))
 		Text("After")
 	}, 300, 400)
 	if r := l.Bounds(); r.H != 60 {
@@ -726,7 +729,7 @@ func TestListKeepsPlaceAcrossResizes(t *testing.T) {
 	tt := NewTester(func() {
 		l = List(ints(1000), self, func(i int, r ListRow) {
 			Text(fmt.Sprintf("Row %d: %s", i, "a line long enough to wrap when the list is narrow"))
-		}).Style(Style{Padding: style.Pad(0)})
+		}).Style(style.Padding(0))
 	}, 600, 400)
 	l.ScrollTo(500, style.Start)
 	tt.Frame()
@@ -758,5 +761,78 @@ func TestListInAnUnboundedParent(t *testing.T) {
 	}, 300, 400)
 	if n := len(l.v.rows); n > virtualMaxRows+2*virtualOverscan {
 		t.Errorf("%d rows made", n)
+	}
+}
+
+// A list lays out the children given it besides its rows as it did
+// before 1.0: an absolute one over the rows, and those in the flow as its
+// content while it has no rows, as a message that it is empty.
+func TestListChildrenBesidesRows(t *testing.T) {
+	items := NewSignalFunc[[]int](nil, nil)
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(items, self, textRow).RowHeight(20).Style(style.Height(200), style.Padding(10))
+		l.Children(func() {
+			Text("Over").Style(style.Position(style.Absolute), style.Top(10), style.Left(20))
+			Text("No rows")
+			Show(func() bool { return len(items.Get()) == 0 }, func() {
+				Button("Add one").OnClick(func() { items.Set(ints(5)) })
+			})
+		})
+	}, 300, 400)
+	check := func(when string, empty bool) {
+		t.Helper()
+		if r, ok := tt.Find("Over"); !ok || r.W == 0 || r.X != 20 || r.Y != 10 {
+			t.Errorf("%s: the absolute child at %v, want at 20, 10 with a width", when, r)
+		}
+		r, ok := tt.Find("No rows")
+		if ok != empty {
+			t.Errorf("%s: the message shows: %v", when, ok)
+		}
+		if empty && (r.W == 0 || r.X != 10 || r.Y != 10) {
+			t.Errorf("%s: the message at %v, want in the padding at 10, 10 with a width", when, r)
+		}
+		if b, ok := tt.Find("Add one"); empty && (!ok || b.W == 0 || b.Y < r.Y+r.H) {
+			t.Errorf("%s: the button at %v, want below the message %v", when, b, r)
+		}
+	}
+	check("empty", true)
+	if err := tt.Click("Add one"); err != nil {
+		t.Fatal(err)
+	}
+	check("with rows", false)
+	if r, ok := rowBox(l, 4); !ok || r.Y != 90 {
+		t.Errorf("row 4 at %v", r)
+	}
+	items.Set(nil)
+	tt.Frame()
+	check("empty again", true)
+}
+
+// Rows of a list that does nothing with a press take none, as before 1.0:
+// the press goes to what is around them, as the list's own OnPointer.
+// Those of a list choosing rows take it.
+func TestListRowsTakePressesWhenUsed(t *testing.T) {
+	for _, choose := range []bool{false, true} {
+		presses := 0
+		sel := NewSignal(-1)
+		tt := NewTester(func() {
+			l := List(ints(5), self, textRow).RowHeight(20)
+			if choose {
+				l.Select(sel)
+			}
+			l.OnPointer(func(ev PointerEvent) {
+				if ev.Kind == PointerPress {
+					presses++
+				}
+			})
+		}, 300, 200)
+		tt.ClickAt(Point{100, 30})
+		switch {
+		case !choose && presses != 1:
+			t.Errorf("a list choosing no rows saw %d presses on a row, want 1", presses)
+		case choose && (sel.Peek() != 1 || presses != 0):
+			t.Errorf("a list choosing rows chose %d and saw %d presses, want row 1 and none", sel.Peek(), presses)
+		}
 	}
 }

@@ -39,7 +39,7 @@ ui.Box().Style(boxStyle).
 
 - `ui.TextInputSelectionSetter`（`SetTextSelection(ui.TextInputRange)`）：让屏幕键盘移动选择。
 - `ui.TextInputOptions`（`NoInputMethod() bool`、`ReadOnly() bool`）：禁用输入法组合输入（如模式编辑器的普通模式中），或把字段标记为只读。
-- `PointerCursor(x, y float32) s.Cursor`：根据指针相对于元素的位置返回光标形状（`0` 回退到元素的 `Style.Cursor`）。
+- `PointerCursor(x, y float32) s.Cursor`：根据指针相对于元素的位置返回光标形状（`0` 回退到元素的 `s.Cursor`）。
 - `Command(name string, run bool) bool`：获得焦点时处理“编辑”和“格式”菜单命令（`"copy"`、`"cut"`、`"paste"`、`"selectAll"`、`"delete"` 等）；返回命令是否可用，`run` 为 true 时执行它。
 
 键盘导航、指针选择、剪贴板策略和渲染由元素的 `OnKey`、`OnPointer`、`OnScroll` 和 `Draw` 处理器负责。要把文本和选择暴露给辅助技术，附加 `Element.Access`（逐行节点再加上 `Element.AccessChildren`）。
@@ -64,7 +64,7 @@ type TextClient interface {
 `ui.ShapeText(text, style, width)`（或 `c.ShapeText` / `p.ShapeText`）用 Core Text、DirectWrite 或 Pango 生成一个 `*text.Layout`。`width` 为正时自动换行；为 `0` 时只在换行符处断行。按段落或行缓存排版，只重新塑形编辑触及的部分：
 
 ```go
-layout := ui.ShapeText(paragraph, ui.Style{FontSize: 16}, availableWidth)
+layout := ui.ShapeText(paragraph, s.FontSize(16), availableWidth)
 x, y, h := layout.Caret(runeIndex)
 idx := layout.IndexAt(pointerX, pointerY)
 rects := layout.Selection(startRune, endRune)
@@ -77,15 +77,15 @@ p.Text(layout, originX, originY, p.Theme().Text)
 
 ## 富文本排版
 
-`ui.ShapeRichText(spans, style, width)` 像 `ShapeText` 排版字符串那样排版 `[]ui.Span`：每个片段使用其 `Style` 在 `style` 之上给出的字体，并带有其内联对象（`ObjectWidth`、`ObjectHeight`、`ObjectDescent`，它们的方框是排版中标记为 `Object` 的字形）和 `BaselineShift`。用 `p.TextColored` 绘制它，为每个 rune 给出其片段的颜色。`ui.ShapeRichTextWith(spans, style, ui.TextShape{...})` 把它排成富文本编辑器或书籍的段落：
+`ui.ShapeRichText(spans, style, width)` 像 `ShapeText` 排版字符串那样排版 `[]ui.Span`：每个片段使用其 `Style` 在 `style` 之上给出的字体，并带有其内联对象（`ObjectWidth`、`ObjectHeight`、`ObjectDescent`，它们的方框是排版中标记为 `Object` 的字形）和 `BaselineShift`。用 `p.TextSpans(layout, spans, x, y, color)` 绘制它，带上片段的颜色、背景和线条；或用 `p.TextColored`，为每个 rune 给出你自己的颜色。`ui.ShapeRichTextWith(spans, style, ui.TextShape{...})` 把它排成富文本编辑器或书籍的段落：
 
 - `Align` 在 `Width` 内对齐各行：`s.Start`、`s.Center` 或 `s.End`；`RTL` 按从右到左布局的元素中那样排版。
 - `Justify` 把 `Width` 换行出来的每一行拉伸到 `Width`（每个段落的最后一行除外），加宽单词之间的空格以及汉字和假名之后的间距。`Align` 放置最后的行，以及没有可加宽之处的行，例如跨行断开的长单词。行尾的空白悬挂在 `Width` 之外，排版会保留它。
 - `Indent` 让文本的第一行从段落开始的一侧向内移动这么多 DIP，并让它换行时窄这么多，如同 CSS 的 `text-indent`；换行符之后的行不缩进。
-- `NoBreakWords` 让比 `Width` 更宽的单词超出 `Width`，而不是断开；`Balance` 和 `Pretty` 的换行方式与 `Style` 的相同。
+- `NoBreakWords` 让比 `Width` 更宽的单词超出 `Width`，而不是断开；`Balance` 和 `Pretty` 的换行方式与 `s.Balance` 和 `s.Pretty` 相同。
 
 ```go
-layout := ui.ShapeRichTextWith(spans, ui.Style{FontSize: 17, LineHeight: 1.5},
+layout := ui.ShapeRichTextWith(spans, s.Of(s.FontSize(17), s.LineHeight(1.5)),
 	ui.TextShape{Width: column, Justify: true, Indent: 17 * 1.2})
 ```
 
@@ -93,7 +93,7 @@ layout := ui.ShapeRichTextWith(spans, ui.Style{FontSize: 17, LineHeight: 1.5},
 
 ## 混合方向文本中的光标
 
-做视觉导航时，保留一个 `ui.TextCaretPosition`（`Index`，以 rune 计，以及 `Affinity`）。`ui.TextDownstream` 把光标显示在其后文本的边缘，`ui.TextUpstream` 显示在其前文本的边缘：在双向文本的边界或换行处两者不同。排版的 `CaretAt` 绘制该边缘，`PositionAt` 在命中测试时保留它，`MoveCaret(position, direction)` 按文本的显示向左（负数）或向右（正数）移动一个字素。`SelectionRanges(anchor, caret)` 把视觉上的选择映射为 `ui.TextRange`，在混合方向文本中它们之间可能有空隙：
+做视觉导航时，保留一个 `ui.TextCaretPosition`（`Index`，以 rune 计，以及 `Affinity`）。`ui.TextDownstream` 把光标显示在其后文本的边缘，`ui.TextUpstream` 显示在其前文本的边缘：在双向文本的边界或换行处两者不同。排版的 `CaretAt` 绘制该边缘，`PositionAt` 在命中测试时保留它，`MoveCaret(position, direction)` 按文本的显示向左（负数）或向右（正数）移动一个字素。`SelectionRanges(anchor, caret)` 把视觉上的选择映射为 `ui.RuneRange`，在混合方向文本中它们之间可能有空隙：
 
 ```go
 caret = layout.MoveCaret(caret, 1)

@@ -14,7 +14,7 @@ func TestLinkMenu(t *testing.T) {
 	var asked []string
 	var text Element
 	tt := NewTester(func() {
-		Column().Style(Style{Padding: style.Pad(10)}).ContextMenu(func(m *Menu) {
+		Column().Style(style.Padding(10)).ContextMenu(func(m *Menu) {
 			m.Item("Around")
 		}).Children(func() {
 			text = RichText(func() {
@@ -79,9 +79,9 @@ func TestScrollIntoViewWaitsForLayout(t *testing.T) {
 	more := NewSignal(false)
 	var far Element
 	tt := NewTester(func() {
-		ScrollView().TrackScroll(scroll).Style(Style{Width: style.Fill, Height: style.Fill}).Children(func() {
+		ScrollView().TrackScroll(scroll).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			for range 20 {
-				Box().Style(Style{Height: 40})
+				Box().Style(style.Height(40))
 			}
 			Show(more, func() {
 				far = Text("far")
@@ -100,7 +100,7 @@ func TestScrollIntoViewWaitsForLayout(t *testing.T) {
 // adds the text's Copy and Select All, as in the text's own menu.
 func TestLinkMenuEditItems(t *testing.T) {
 	tt := NewTester(func() {
-		Column().Style(Style{Padding: style.Pad(10)}).Selectable().Children(func() {
+		Column().Style(style.Padding(10)).Selectable().Children(func() {
 			RichText(func() {
 				Text("see ")
 				Link("here", "https://a.example").ContextMenu(func(m *Menu) {
@@ -116,5 +116,38 @@ func TestLinkMenuEditItems(t *testing.T) {
 	}
 	if got, want := tt.Menu(), []string{"Copy Link", "-", "Copy", "-", "Select All"}; !slices.Equal(got, want) {
 		t.Errorf("the link's menu is %q, want %q", got, want)
+	}
+}
+
+// A link's ContextMenu in selectable text keeps the selection the right
+// click on the link lands in: its EditItems' Copy copies it.
+func TestLinkContextMenuCopiesSelection(t *testing.T) {
+	const s = "Read the guide first."
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20)).Selectable().ContextMenu(func(m *Menu) { m.Item("Quote") }).Children(func() {
+			RichText(func() {
+				Text("Read the ")
+				Link("guide", "").ContextMenu(func(m *Menu) {
+					m.Item("Copy Link")
+					m.Separator()
+					m.EditItems()
+				})
+				Text(" first.")
+			})
+		})
+	}, 300, 100)
+	selectBetween(t, tt, s, 0, s, 4)
+	if err := tt.RightClick("guide"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"Copy Link", "-", "Copy", "-", "Select All"}; !slices.Equal(tt.Menu(), want) {
+		t.Fatalf("menu %q, want %q", tt.Menu(), want)
+	}
+	tt.SetClipboard("")
+	if err := tt.ChooseMenuItem("Copy"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.Clipboard(); got != "Read" {
+		t.Errorf("Copy copied %q", got)
 	}
 }

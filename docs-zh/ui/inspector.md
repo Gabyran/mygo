@@ -42,20 +42,20 @@ mygo.NewWindow(mygo.WindowOptions{
 
 ## 样式
 
-所选元素以 Go 显示它的 `ui.Style`：先是它设置的字段，然后是它各种状态的样式（`Hover`、`Pressed`、`Focused`、`Disabled`、`Checked`、`Enter`、`Exit`），生效时会加以标记；接着是它继承的文本样式及其来源元素、它的盒子，以及辅助技术看到的它。
+所选元素显示它的样式：先是它设置的属性（设置的零也算），然后是它各种状态的样式（`Hover`、`Pressed`、`Focused`、`Disabled`、`Checked`、`Enter`、`Exit`），生效时会加以标记；接着是它继承的文本样式及其来源元素、它的盒子，以及辅助技术看到的它。
 
-单击一个值可以键入另一个值，用 Go 写，就像在 `ui.Style` 字面量中那样：`120`、`s.Fill`、`s.Percent(50)`、`s.Pad(8, 16)`、`s.Hex("#fde68a")`、`s.Palette.Accent.Alpha(0.5)`、`s.Center`。包名可以写作 `s.`、`style.`、`ui.`，也可以省略（`Fill`、`Center`），还能识别几种简写：`50%`、内边距的 `8 16`、`#fde68a`。窗口随键入即时更新；Enter 或单击别处保留该值，Escape 恢复原值。`Up` 和 `Down` 把其中第一个数字加减 1，按住 `Shift` 时为 10，按住 `Alt` 时为 0.1。无法识别的值显示为删除线，此期间该字段使用视图的值。
+单击一个值可以键入另一个值，用 Go 写，就像传给该属性的属性函数那样：`120`、`s.Fill`、`s.Percent(50)`、`s.Pad(8, 16)`、`s.Hex("#fde68a")`、`s.Palette.Accent.Alpha(0.5)`、`s.Center`。包名可以写作 `s.`、`style.`、`ui.`，也可以省略（`Fill`、`Center`），还能识别几种简写：`50%`、内边距的 `8 16`、`#fde68a`。窗口随键入即时更新；Enter 或单击别处保留该值，Escape 恢复原值。`Up` 和 `Down` 把其中第一个数字加减 1，按住 `Shift` 时为 10，按住 `Alt` 时为 0.1。无法识别的值显示为删除线，此期间该字段使用视图的值。
 
 - 字段前的方框可以关闭和打开它。
 - 样式的 `+` 添加一个字段，键入形如 `Opacity: 0.5`。
-- `Shadow`、`Pose` 和 `Transition` 按它们的 Go 字面量键入：`s.Shadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.2)}`、`s.Pose{Y: -2,
+- `Shadow`、`Pose` 和 `Transition` 按它们的 Go 字面量键入：`s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.2)}`、`s.Transform{Y: -2,
   Scale: 1.05}`、`&ui.Transition{Animation: ui.Snappy, Pose: true}`；`Animation` 写作 `ui.Smooth`、`ui.Snappy`、`ui.Bouncy` 或 `ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseInOut}`。
 
-这些更改应用在视图设置的内容之上，因此视图的绑定再次运行后它们仍然有效，并一直保持到点击 **Reset** 或检查器关闭。它们既不改变代码，也不改变视图的状态。**Copy as Go** 按元素把它们放到剪贴板上：要合并到元素自身样式之上的样式，以及要移除的字段：
+这些更改应用在视图设置的内容之上，因此视图的绑定再次运行后它们仍然有效，并一直保持到点击 **Reset** 或检查器关闭。它们既不改变代码，也不改变视图的状态。**Copy as Go** 按元素把它们放到剪贴板上：要在元素自身属性之后给出的属性，以及要移除的属性：
 
 ```go
 // Column key="box", in Root > Column
-.Style(ui.Style{Width: 180, Background: s.Palette.Accent, Opacity: s.Frac(0.5)})
+.Style(s.Width(180), s.Background(s.Palette.Accent), s.Opacity(0.5))
 // Remove Radius (10)
 ```
 
@@ -81,4 +81,5 @@ mygo.NewWindow(mygo.WindowOptions{
 **Issues** 列出错误，工具栏会统计它们的数量：
 
 - 在组件主体中、任何绑定之外读取的信号，只在组件创建时读取一次，此后不再读取：问题会指出位置。应在传给元素的函数中读取它，或有意用 `Peek` 或 `ui.Untrack` 读取。开启了开发者工具的窗口对每个位置只记录一次。
+- 第一次运行没有读取任何信号的 `ui.Watch` 或 `ui.Effect` 什么也不依赖，之后再也不会运行：问题会指出它的创建位置。在读取信号之前因一个普通 Go 值而返回的 compute（`if !dragging { return }`）就会这样；应先读取信号，或把这个值放进信号。
 - 同一父元素下的两个元素被赋予相同的 `Key`：自动化按它只能找到其中一个。

@@ -6,8 +6,8 @@ formats arguments with `fmt.Sprintf` and automatically follows any signal
 or memo arguments:
 
 ```go
-ui.Text("Settings").Style(ui.Style{FontSize: 20, FontWeight: s.Bold})
-ui.Textf("%d files, %s", count, size).Style(ui.Style{TextColor: s.Palette.TextMuted})
+ui.Text("Settings").Style(s.FontSize(20), s.FontWeight(s.Bold))
+ui.Textf("%d files, %s", count, size).Style(s.TextColor(s.Palette.TextMuted))
 ```
 
 To format values computed from signals without passing the signal
@@ -21,65 +21,73 @@ ui.Text(func() string {
 
 ## Style
 
-Text properties live on `ui.Style` and are inherited by every text inside
-an element (except `MaxLines`, which applies to the text element itself):
+Text properties are style attributes, inherited by every text inside
+an element (except `MaxLines` and `SingleLine`, which apply to the text
+element itself);
+the nearest element that sets one gives it, `false` and `0` too:
 
-- `Font`: family name or comma-separated fallback list (e.g.
+- `s.Font`: family name or comma-separated fallback list (e.g.
   `"monospace"`, `"Inter, Noto Sans JP"`). Empty inherits, falling back
   to the theme's `Font` and then the system interface font.
-- `FontSize`: size in DIPs.
-- `FontWeight`: `s.Thin` (100), `s.Light` (300), `s.Regular` (400),
+- `s.FontSize`: size in DIPs.
+- `s.FontWeight`: `s.Thin` (100), `s.Light` (300), `s.Regular` (400),
   `s.Medium` (500), `s.Semibold` (600), `s.Bold` (700), `s.Black` (900).
-- `Italic`: italic face.
-- `TextColor`: a `style.Color` (`s.Palette.Text`, `s.Palette.TextMuted`,
+- `s.Italic`: italic face.
+- `s.TextColor`: a `style.Color` (`s.Palette.Text`, `s.Palette.TextMuted`,
   `s.LightDark`, `s.Hex`, etc.).
-- `LineHeight`: line height as a multiple of `FontSize` (0 keeps the
+- `s.LineHeight`: line height as a multiple of `FontSize` (0 keeps the
   font's default).
-- `LetterSpacing`: extra spacing between characters in DIPs.
-- `TextAlign`: `s.Start`, `s.Center` or `s.End`.
-- `Underline` and `Strikethrough`: text decorations, also usable in state
-  styles such as `Hover: &ui.Style{Underline: true}`.
-- `MaxLines`: limits wrapping to that many lines, truncating with `…`.
-- `NoWrap`: keeps text on a single line per paragraph, breaking only at
+- `s.LetterSpacing`: extra spacing between characters in DIPs.
+- `s.TextAlign`: `s.Start`, `s.Center` or `s.End`.
+- `s.Underline` and `s.Strikethrough`: text decorations, also usable in
+  states such as `s.Hover(s.Underline(true))`.
+- `s.MaxLines`: limits wrapping to that many lines, truncating with `…`.
+  A row too narrow for it shrinks it no narrower than its widest word.
+- `s.SingleLine`: keeps the text on one line, truncating it with `…`, and
+  lets a row shrink it to nothing: a label that gives way to what is beside
+  it.
+- `s.NoWrap`: keeps text on a single line per paragraph, breaking only at
   newlines.
-- `FixedLineHeight`: the height of a line in DIPs, whatever the font
+- `s.FixedLineHeight`: the height of a line in DIPs, whatever the font
   size, over `LineHeight`: rows of text that line up with a grid. A line
   is never shorter than its font's ascent and descent.
-- `WavyUnderline` and `DottedUnderline`: an underline in a wave, as spell
-  checkers mark a word, or in dots. `DecorationColor`,
-  `DecorationThickness` and `UnderlineOffset` set the color, the
+- `s.WavyUnderline` and `s.DottedUnderline`: an underline in a wave, as spell
+  checkers mark a word, or in dots. `s.DecorationColor`,
+  `s.DecorationThickness` and `s.UnderlineOffset` set the color, the
   thickness and the place below the baseline of its underlines and
   strikethroughs, as CSS's `text-decoration-color`,
   `text-decoration-thickness` and `text-underline-offset`.
-- `TextBackground`: fills the lines of the text behind it, as a
+- `s.TextBackground`: fills the lines of the text behind it, as a
   highlight.
-- `TextStroke` (`ui.NewTextStroke(width, color)`) strokes the glyphs'
+- `ui.TextStroke(width, color)` strokes the glyphs'
   outlines under them, a halo that keeps a label readable over a chart
-  or a photo, and `TextShadow` (`ui.NewTextShadow(x, y, blur, color)`)
+  or a photo, and `ui.TextShadow(x, y, blur, color)`
   casts a shadow of them. Apps that make none link none of their
   painting.
-- `FontFeatures`: OpenType features by tag, or `tag=value`, comma
+- `s.FontFeatures`: OpenType features by tag, or `tag=value`, comma
   separated: `"tnum"` gives digits of one width for numbers that change,
   `"liga=0"` turns ligatures off.
-- `TabSize`: tab stops every that many spaces of the font from the
+- `s.TabSize`: tab stops every that many spaces of the font from the
   start of each line, as CSS's `tab-size`. Without it, tabs stop where
   the system's text engine puts them, which differs between systems.
-- `Balance` wraps lines of about the same length, as CSS's
+- `s.Balance` wraps lines of about the same length, as CSS's
   `text-wrap: balance`, a heading of two lines splitting near its middle;
-  `Pretty` keeps the last line of each paragraph from holding a single
-  word, as `text-wrap: pretty`; `Ellipsis` ends text `MaxLines` cuts in
-  place of `…`. Like `MaxLines`, they apply to the element's own text.
-- `SelectionColor`: the highlight of selected text in place of the
+  `s.Pretty` keeps the last line of each paragraph from holding a single
+  word, as `text-wrap: pretty`; `s.Ellipsis` ends text `MaxLines` or
+  `SingleLine` cuts in
+  place of `…`. Like `MaxLines` and `SingleLine`, they apply to the
+  element's own text.
+- `s.SelectionColor`: the highlight of selected text in place of the
   theme's `Selection`, as text on a colored bubble needs one that shows
-  on it; `CaretColor`: the color of a text input's caret.
+  on it; `s.CaretColor`: the color of a text input's caret.
 
 ```go
-var heading = ui.Style{
-	FontSize:   24,
-	FontWeight: s.Bold,
-	LineHeight: 1.25,
-	MaxLines:   2,
-}
+var heading = s.Of(
+	s.FontSize(24),
+	s.FontWeight(s.Bold),
+	s.LineHeight(1.25),
+	s.MaxLines(2),
+)
 
 ui.Text("Everything you need to ship a desktop app").Style(heading)
 ```
@@ -96,7 +104,7 @@ text or let it fit, as a tooltip shows the whole name only when it is
 cut:
 
 ```go
-name := ui.Text(file.Name).Style(ui.Style{MaxLines: 1})
+name := ui.Text(file.Name).Style(s.MaxLines(1))
 cut := name.Truncated()
 ```
 
@@ -111,7 +119,7 @@ in, or past them, scrolls it, faster nearer, the selection following the
 text coming in. Its context menu has Copy and Select All:
 
 ```go
-ui.Text(apiKey).Style(ui.Style{Font: "monospace"}).Selectable()
+ui.Text(apiKey).Style(s.Font("monospace")).Selectable()
 ```
 
 The selection highlight uses the theme's `Selection` color and clears
@@ -129,7 +137,7 @@ ui.Column().Selectable().Children(func() {
 	ui.Text("First paragraph.")
 	ui.RichText(func() {
 		ui.Text("A ")
-		ui.Text("styled").Style(ui.Style{FontWeight: s.Bold})
+		ui.Text("styled").Style(s.FontWeight(s.Bold))
 		ui.Text(" one.")
 	})
 	ui.Text("Posted 2 hours ago").Unselectable()
@@ -140,8 +148,10 @@ ui.Column().Selectable().Children(func() {
 The texts of controls (buttons, text inputs, links) keep the control's
 interaction, `Unselectable` keeps a text or a container out, and a
 `Selectable` container inside has a selection of its own. A press on a
-link of a `RichText` opens it; beside it, it selects. The selection
-shows while the container has the focus and the window has the
+link of a `RichText` opens it; beside it, it selects. A press on a text
+gives that text the focus, which assistive technology reads; the
+container takes it back as that text goes. The selection shows while
+the container or one of its texts has the focus and the window has the
 keyboard, and it goes as a text it holds is removed, hidden, disabled or
 changed (text added at its end, as a reply being written, keeps it).
 
@@ -188,8 +198,8 @@ ui.RichText(func() {
 	ui.Text("Read ")
 	ui.Link("the guide", "https://example.com/guide")
 	ui.Text(", then run ")
-	ui.Text("go test").Style(ui.Style{Font: "monospace", Background: s.Palette.Surface})
-	ui.Textf(". %d drafts left.", drafts).Style(ui.Style{FontWeight: s.Bold})
+	ui.Text("go test").Style(s.Font("monospace"), s.Background(s.Palette.Surface))
+	ui.Textf(". %d drafts left.", drafts).Style(s.FontWeight(s.Bold))
 })
 ```
 
@@ -198,9 +208,24 @@ for `ui.Text`. `ui.Show`, `ui.For` and `ui.Dynamic` inside it add and
 take away runs in their place, and `Hidden` takes a run out of the words.
 A `Text` alone has no elements inside it: `Children` on it panics.
 
+What a run's `Style` sets wins over the paragraph's and its ancestors',
+`false` and `0` too, as for any text: `s.Italic(false)` sets a book's
+title or a term upright inside an italic quotation, and emphasis inside
+emphasis, as CSS's `font-style: normal` inside `em`. `s.Underline(false)`
+takes away the paragraph's underline, `s.WavyUnderline(false)` its wave
+(the line drawn straight), and `s.LetterSpacing(0)` its spacing.
+
+```go
+ui.RichText(func() {
+	ui.Text("“We read ")
+	ui.Text("Middlemarch").Style(s.Italic(false))
+	ui.Text(" every winter.”")
+}).Style(s.Italic(true))
+```
+
 A run with `OnClick`, as a `ui.Link` or `ui.Text(…).OnClick(fn)`, is a
 link. It defaults to `s.Palette.Accent` and underlines on hover unless
-its `Style` says otherwise (`Style.Hover` included). Tab and Shift+Tab
+its `Style` says otherwise (`s.Hover` included). Tab and Shift+Tab
 stop at each link in turn, with the focus ring around its words on each
 line they take, and Enter or Space activates it; assistive technology
 reads each link as a link inside the text, a `ui.Link`'s URL as its
@@ -231,21 +256,24 @@ A run's `Style` also takes what only a run of words has:
 - `BaselineShift` raises it above the baseline, or lowers it when
   negative, for superscripts and subscripts with a smaller `FontSize`.
   The line makes room for it, and its underline goes with it.
+- `TextBackground` fills behind its words on each line they wrap to, a
+  marker pen's highlight, as a `Text` alone fills its lines; it goes
+  under the run's `Background`.
 - `WavyUnderline`, `DottedUnderline`, `DecorationColor`, `TextShadow`,
   `TextStroke` and the other text properties of [Style](#style), on the
   run alone.
 
 ```go
-keyCap := ui.Style{Background: s.Palette.Surface, Radius: 4, Padding: s.Pad(2, 6)}
+keyCap := s.Of(s.Background(s.Palette.Surface), s.Radius(4), s.Padding(2, 6))
 
 ui.RichText(func() {
-	ui.Text("recieve").Style(ui.Style{WavyUnderline: true, DecorationColor: s.Palette.Danger})
+	ui.Text("recieve").Style(s.WavyUnderline(true), s.DecorationColor(s.Palette.Danger))
 	ui.Text(" · press ")
 	ui.Text("⌘S").Style(keyCap)
 	ui.Text(" · E = mc")
-	ui.Text("2").Style(ui.Style{FontSize: 9, BaselineShift: 6})
+	ui.Text("2").Style(s.FontSize(9), s.BaselineShift(6))
 	ui.Text(" · ")
-	ui.Text("Sale").Style(ui.Style{TextShadow: ui.NewTextShadow(0, 2, 3, s.Palette.Accent)})
+	ui.Text("Sale").Style(ui.TextShadow(0, 2, 3, s.Palette.Accent))
 })
 ```
 
@@ -259,16 +287,30 @@ they make a paragraph of their own:
 ```go
 ui.RichText(func() {
 	ui.Text("Run ")
-	ui.Spans(func() []ui.Span { return highlight(code.Get()) }).Style(ui.Style{Font: "monospace"})
+	ui.Spans(func() []ui.Span { return highlight(code.Get()) }).Style(s.Font("monospace"))
 })
 
 ui.Spans([]ui.Span{
 	{Text: "3 matches in "},
-	{Text: "main.go", Style: ui.Style{FontWeight: s.Bold}},
+	{Text: "main.go", Style: s.FontWeight(s.Bold)},
 })
 ```
 
 A `ui.Span` is not comparable with `==`.
+
+A `RichText` inside a `RichText` continues its paragraph too, as HTML's
+`span` does: the runs inside it are the paragraph's, its `Style` under
+theirs, so that one style reaches a few runs at once:
+
+```go
+ui.RichText(func() {
+	ui.Text("Signed in as ")
+	ui.RichText(func() {
+		ui.Text(name)
+		ui.Text(" (admin)").Style(s.FontWeight(s.Bold))
+	}).Style(s.TextColor(s.Palette.Accent))
+})
+```
 
 ## Elements in a sentence
 
@@ -277,7 +319,7 @@ avatar or an image, stands among the words as one box, as CSS's
 `inline-block`, and wraps with them:
 
 ```go
-badge := ui.Style{Background: s.Palette.Surface, Padding: s.Pad(2, 6), Radius: 8, FontSize: 12}
+badge := s.Of(s.Background(s.Palette.Surface), s.Padding(2, 6), s.Radius(8), s.FontSize(12))
 
 ui.RichText(func() {
 	ui.Text("Press ")
@@ -297,7 +339,7 @@ CSS's `vertical-align` does: a formula reaching 4 DIPs below the
 baseline,
 
 ```go
-ui.Box().Style(ui.Style{Width: s.Px(w), Height: s.Px(h + 4), BaselineShift: -4}).
+ui.Box().Style(s.Width(w), s.Height(h+4), s.BaselineShift(-4)).
 	Draw(func(p *ui.Painter, r ui.Rect) { formula.Draw(p, r) })
 ```
 
@@ -316,7 +358,7 @@ elements: a `Box` around a `Text` makes one box that does not break.
 Text is laid out and drawn by the system's text engine (Core Text on
 macOS, DirectWrite on Windows, Pango on Linux) in the system interface
 font, falling back to system fonts for other scripts and emoji.
-`Font: "monospace"` selects the system's monospaced font, and
+`s.Font("monospace")` selects the system's monospaced font, and
 `ui.RegisterFont` registers embedded TrueType or OpenType fonts:
 
 ```go
@@ -331,7 +373,7 @@ func init() {
 ```
 
 Pass `""` as the family to keep the font's own family name, or a custom
-name to group specific faces under `Style{Font: "Inter"}` or
+name to group specific faces under `s.Font("Inter")` or
 `Theme.Font`.
 
 `ui.FontFamilies()` lists the font families text can use, as a font

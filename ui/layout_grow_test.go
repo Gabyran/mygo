@@ -11,20 +11,21 @@ import (
 // the layout grows and clamps a line's children in one walk of them.
 func TestWrappedLinesGrowAndClamp(t *testing.T) {
 	tt := NewTester(func() {
-		Column().Style(Style{Width: style.Fill, Align: style.Start}).Children(func() {
-			Row().Style(Style{Width: 200, Wrap: true}).Children(func() {
-				Box().Label("a").Style(Style{Width: 80, Height: 20, Grow: 1})
-				Box().Label("b").Style(Style{Width: 80, Height: 30, Grow: 1, MaxWidth: 90})
-				Box().Label("c").Style(Style{Width: 80, Height: 20, Grow: 1})
-				Box().Label("d").Style(Style{Width: 40, Height: 20})
+		Column().Style(style.Width(style.Fill), style.Align(style.Start)).Children(func() {
+			Row().Style(style.Width(200), style.Wrap(true)).Children(func() {
+				Box().Label("a").Style(style.Width(80), style.Height(20), style.Grow(1))
+				Box().Label("b").Style(style.Width(80), style.Height(30), style.Grow(1), style.MaxWidth(90))
+				Box().Label("c").Style(style.Width(80), style.Height(20), style.Grow(1))
+				Box().Label("d").Style(style.Width(40), style.Height(20))
 			})
 		})
 	}, 300, 200)
 	want := map[string]Rect{
-		// The first line leaves 40, half to each: b stops at 90. The
-		// row centers a in the line's height.
-		"a": {0, 5, 100, 20},
-		"b": {100, 0, 90, 30},
+		// Growing from none, half the line to each: b stops at 90 and a
+		// takes the rest, as in CSS. The row centers a in the line's
+		// height.
+		"a": {0, 5, 110, 20},
+		"b": {110, 0, 90, 30},
 		// The second leaves 80, all to c.
 		"c": {0, 30, 160, 20},
 		"d": {160, 30, 40, 20},

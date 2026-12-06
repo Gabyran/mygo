@@ -216,7 +216,12 @@ func (p *Painter) ShaderFill(fx *scene.Effect, box Rect, in ShaderInput, fn func
 	}
 	enableEffects()
 	start := len(p.s.Ops)
+	// Glyphs the shader fills are masks of their coverage, which subpixel
+	// glyphs, rasterized for the background under them, are not.
+	opaque := p.opaque
+	p.opaque = false
 	fn()
+	p.opaque = opaque
 	origin := p.snap(box)
 	at := p.xf
 	tail := append([]scene.Op(nil), p.s.Ops[start:]...)
@@ -275,7 +280,7 @@ func (p *Painter) ShaderFill(fx *scene.Effect, box Rect, in ShaderInput, fn func
 
 // ShapeText lays out s in style st, wrapped at width (0 for none), for
 // Painter.Text, as Context.ShapeText does.
-func (p *Painter) ShapeText(s string, st Style, width float32) *text.Layout {
+func (p *Painter) ShapeText(s string, st style.Attr, width float32) *text.Layout {
 	return p.e.ctx.ShapeText(s, st, width)
 }
 
@@ -303,7 +308,7 @@ type effectState struct {
 	// blur blurs it by so many DIPs.
 	cache bool
 	blur  float32
-	// group says it fades as a group (Style.Opacity, group.go), drawn
+	// group says it fades as a group (s.Opacity, group.go), drawn
 	// at the element's opacity.
 	group bool
 	// apart says nothing the group painted into it overlapped: it
@@ -315,7 +320,7 @@ type effectState struct {
 	// and the theme.
 	x0, y0 float32
 	scale  float32
-	look   Style
+	look   cstyle
 	ring   bool
 	theme  *Theme
 	drawn  bool
@@ -381,8 +386,10 @@ func (el Element) Effect(fx ElementEffect) Element {
 //
 // The bitmap holds the element's box and what its shadows and focus ring
 // paint around it, and what its children paint beyond it unless it clips
-// them (Overflow), in pixels of the window's scale: posed larger, it
-// shows stretched. As in an effect's layer, its text is smoothed in
+// them (Overflow), in pixels of the scale it shows at: posed larger or
+// smaller, it renders at that size, as text does, while its pose rests,
+// and in steps of about 9% while an animation scales it. As in an
+// effect's layer, its text is smoothed in
 // grayscale where no opaque background is under it, web views inside it
 // do not show, and a subtree larger than 8192 pixels across paints as it
 // is. Hit testing, focus and accessibility do not change: only what shows.
@@ -436,6 +443,7 @@ func (e *engine) layer(id nodeID) *effectState {
 		return p.paintLayer(id, st.(*effectState), x, y)
 	}
 	layerDrawn = effectDrawn
+	layerReach = effectReach
 	st := &effectState{}
 	x.fx = st
 	return st
@@ -484,7 +492,15 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 			m.Y += 3 * st.blur
 		}
 	}
-	s := p.scale
+	// A kept layer (a Cache's, a group's) renders at the scale its pose
+	// shows it at (layerScale), s pixels a DIP; an effect's and a blur's
+	// at the window's.
+	q, still := float32(1), false
+	if st.fx == nil && st.blur <= 0 && p.xf.Set {
+		side := max(n.w+2*m.X, n.h+2*m.Y) * p.scale
+		q, still = p.layerScale(id, Rect{x, y, n.w, n.h}, side)
+	}
+	s := p.scale * q
 	x0 := float32(math.Floor(float64((x - m.X) * s)))
 	y0 := float32(math.Floor(float64((y - m.Y) * s)))
 	x1 := float32(math.Ceil(float64((x + n.w + m.X) * s)))
@@ -502,11 +518,11 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 	// Moved by whole pixels, the content is the same.
 	fx, fy := x*s-x0, y*s-y0
 	look := *e.paintStyle(id)
-	look.Pose, look.Opacity, look.Blur = style.Pose{}, style.Fraction{}, 0
+	look.Pose, look.Transforms, look.Opacity, look.Blur = style.Transform{}, nil, style.Fraction{}, 0
 	ring := e.focused == id && e.focusVisible
 	atlases := [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
 	if !st.drawn || st.atlases != atlases || st.bmp.w != w || st.bmp.h != h || st.x0 != fx || st.y0 != fy || st.scale != s ||
-		st.look != look || st.ring != ring || st.theme != e.theme || n.dirty&(dirtyPaint|dirtyPaint<<16) != 0 {
+		!st.look.equal(&look) || st.ring != ring || st.theme != e.theme || n.dirty&(dirtyPaint|dirtyPaint<<16) != 0 {
 		switch img := st.img; {
 		case img == nil:
 			st.img = scene.NewCanvas(layerSide(w), layerSide(h))
@@ -548,15 +564,23 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 		st.img.Changed()
 		p.s.Canvases = append(p.s.Canvases, st.img)
 		st.x0, st.y0, st.scale, st.look, st.ring, st.theme, st.drawn = fx, fy, s, look, ring, e.theme, true
-		st.atlases = atlases
+		// The atlases as the content left them: its first glyphs, as a
+		// window's first emoji or its subpixel ones (ClearType), size an
+		// empty atlas anew (System.alloc), which moves no glyph painted.
+		st.atlases = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
 		e.stats.Layers++
 	}
 	if st.fx != nil {
 		st.fx.PaintEffect(p, Rect{x, y, n.w, n.h}, st.bmp, Point{x*s - x0, y*s - y0})
 		return true
 	}
-	p.add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: x0, Y: y0, W: float32(w), H: float32(h)}, Image: st.img,
-		Src: scene.Rect{W: float32(w), H: float32(h)}, Blur: st.blur * s})
+	op := scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: x0, Y: y0, W: float32(w), H: float32(h)}, Image: st.img,
+		Src: scene.Rect{W: float32(w), H: float32(h)}, Blur: st.blur * s}
+	if q != 1 {
+		p.scaledLayerOp(op, q, still)
+		return true
+	}
+	p.add(op)
 	return true
 }
 
@@ -564,6 +588,24 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 // content last painted into: set with paintEffect, by the first layer,
 // nil before, so that apps without layers do not link their type.
 var layerDrawn func(fx any) bool
+
+// layerReach returns how far beyond its box fx, a node's nodeExt.fx,
+// reaches, and how much its layer blurs (engine.reach): set with
+// paintEffect, nil before.
+var layerReach func(fx any) (margin, blur float32)
+
+// effectReach is layerReach.
+func effectReach(fx any) (margin, blur float32) {
+	st, ok := fx.(*effectState)
+	if !ok {
+		return 0, 0
+	}
+	if st.fx != nil {
+		m := st.fx.EffectMargin()
+		margin = max(m.X, m.Y)
+	}
+	return margin, st.blur
+}
 
 // effectDrawn is layerDrawn.
 func effectDrawn(fx any) bool {
@@ -586,9 +628,10 @@ func (e *engine) forgetPaint(id nodeID) {
 func (e *engine) inkMargin(id nodeID) float32 {
 	const ring = 4 // a focus ring's reach
 	n := e.n(id)
-	m := shadowReach(e.paintStyle(id)) + ring
+	// Its own blur or effect its layer adds.
+	m := e.reach(id, false) + ring
 	st := e.paintStyle(id)
-	if st.Overflow != 0 && st.Overflow != style.Visible {
+	if st.clipsBoth() {
 		return m
 	}
 	var walk func(c nodeID, ox, oy float32)
@@ -602,9 +645,9 @@ func (e *engine) inkMargin(id nodeID) float32 {
 			if cn.kind == kindGroup {
 				x, y = ox, oy
 			} else {
-				r := shadowReach(e.paintStyle(c)) + ring
+				r := e.reach(c, true) + ring
 				m = max(m, -(x - r), -(y - r), x+cn.w+r-n.w, y+cn.h+r-n.h)
-				if cst := e.paintStyle(c); cst.Overflow != 0 && cst.Overflow != style.Visible {
+				if cst := e.paintStyle(c); cst.clipsBoth() {
 					continue
 				}
 			}
@@ -615,10 +658,37 @@ func (e *engine) inkMargin(id nodeID) float32 {
 	return m
 }
 
+// reach returns how far beyond its box id paints: its shadows, its text's
+// shadows and, with layer, its blur and an effect's margin. A blurred
+// child of an element faded as a group was cut at the group's layer's
+// edge, its blur ending in a hard square around it.
+func (e *engine) reach(id nodeID, layer bool) float32 {
+	st := e.paintStyle(id)
+	r := shadowReach(st)
+	if ts := st.TextShadow; ts.color.IsSet() {
+		r = max(r, abs32(ts.x)+abs32(ts.y)+3*max(ts.blur, 0))
+	}
+	if !layer {
+		return r
+	}
+	blur := max(st.Blur, 0)
+	if x := e.ext[id]; x != nil {
+		if fx, ok := x.fx.(*effectState); ok {
+			if fx.fx != nil {
+				m := fx.fx.EffectMargin()
+				r = max(r, m.X, m.Y)
+			}
+			blur = max(blur, fx.blur)
+		}
+	}
+	// A blur of sigma reaches three of it out, as its layer does.
+	return r + 3*blur
+}
+
 // shadowReach returns how far beyond its box an element of style st casts
 // shadows.
-func shadowReach(st *Style) float32 {
-	reach := func(sh style.Shadow) float32 {
+func shadowReach(st *cstyle) float32 {
+	reach := func(sh style.BoxShadow) float32 {
 		if !sh.Color.IsSet() || sh.Inset {
 			return 0
 		}
