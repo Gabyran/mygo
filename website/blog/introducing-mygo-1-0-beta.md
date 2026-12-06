@@ -48,12 +48,12 @@ does no work at all.
 Here is a counter in 1.0:
 
 ```go
-var page = ui.Style{
-	Width: s.Fill, Height: s.Fill,
-	Align: s.Center, Justify: s.Center, Gap: 12,
-}
+var page = s.Of(
+	s.Width(s.Fill), s.Height(s.Fill),
+	s.Align(s.Center), s.Justify(s.Center), s.Gap(12),
+)
 
-var big = ui.Style{FontSize: 40, FontWeight: s.Bold}
+var big = s.Of(s.FontSize(40), s.FontWeight(s.Bold))
 
 func counter() {
 	n := ui.NewSignal(0)
@@ -106,26 +106,28 @@ memos, the changes of a handler applied together, and signals written in
 event handlers and watches, where MyGo can tell which change caused which. To
 learn more, check out the [views guide](../../docs/ui/views.md).
 
-## One `ui.Style` value
+## Styles are attributes
 
-The old `ui` had hundreds of fluent style methods. 1.0 has one value,
-`ui.Style`, whose fields take their values from package `style`:
+The old `ui` had hundreds of fluent style methods on every element. In 1.0
+looks are **style attributes** from package `style`, imported as `s`, and
+`s.Of` bundles them into a value to name and share:
 
 ```go
-var pill = ui.Style{
-	Padding:    s.Pad(6, 14),
-	Radius:     999,
-	Background: s.Palette.Surface,
-	Hover:      &ui.Style{Background: s.Palette.SurfaceHover},
-	Pressed:    &ui.Style{Background: s.Palette.SurfacePressed},
-	Disabled:   &ui.Style{Opacity: s.Frac(0.45)},
-}
+var pill = s.Of(
+	s.Padding(6, 14),
+	s.Radius(999),
+	s.Background(s.Palette.Surface),
+	s.Hover(s.Background(s.Palette.SurfaceHover)),
+	s.Pressed(s.Background(s.Palette.SurfacePressed)),
+	s.Disabled(s.Opacity(0.45)),
+)
 ```
 
-A style is plain data: declare it once, share it between elements, and
-merge it with others. Interactive states are fields, not event handlers, and
-a `Transition` field animates what changes between them. Calls of `Style`
-merge over the ones before them, so a component's defaults and an app's
+A bundle is plain data: declare it once, share it between elements, and
+merge it into others, later attributes winning. An attribute of a constant allocates nothing.
+Interactive states are attributes too, not event handlers, and
+`ui.Animate` animates what changes between them. Calls of `Style` merge
+over the ones before them, so a component's defaults and an app's
 overrides compose without surprises. To learn more, check out the [styling
 guide](../../docs/ui/styling.md).
 
@@ -207,7 +209,7 @@ in browsers, compiled to WebAssembly and drawn with WebGL 2, which is how
 every component in [the docs](../../docs/ui/README.md) runs live on its page.
 
 And apps pay only for what they use. The counter above, built for release,
-is **9.1 MB** on macOS, down from 10.2 MB in 0.11, and a window of native UI
+is **9.3 MB** on macOS, down from 10.2 MB in 0.11, and a window of native UI
 starts no webview and no second process.
 
 ## Linux on GTK 4 and Vulkan
@@ -276,7 +278,7 @@ mygo vet
 ```
 
 `mygo migrate-ui` removes the `*ui.Context` parameters, turns style methods
-into `ui.Style` literals, follows renamed names, and rewrites a simple
+into style attributes, follows renamed names, and rewrites a simple
 `if el.Clicked() { … }` as `.OnClick(func() { … })`. What is not mechanical
 gets a `// TODO(mygo 1.0)` comment where it is. The [migration
 guide](../../docs/ui/migration.md) lists every change, starting with the
