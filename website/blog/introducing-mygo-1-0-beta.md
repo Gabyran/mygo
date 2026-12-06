@@ -1,6 +1,6 @@
 ---
 title: Introducing MyGo 1.0 beta
-description: MyGo 1.0 is in beta, with native UI rebuilt on views that run once and signals, Linux on GTK 4 and Vulkan, and phones on the same new engine.
+description: MyGo 1.0 is in beta, with native UI rebuilt on views that run once and signals, frames up to hundreds of times faster than 0.11, and Linux on GTK 4 and Vulkan.
 date: 2026-12-04
 category: Releases
 cover: "1.0"
@@ -17,9 +17,10 @@ native UI that MyGo draws itself on the GPU, from Go alone.
 1.0 is the release where the second half of that sentence grows up. The
 native UI toolkit, package `ui`, has a new engine: views run once, state
 lives in signals, and a change updates only the properties that read it.
-Around it, Linux moves to GTK 4 with a Vulkan renderer, phones get the new
-engine too, and everything you already use, from typed IPC to installers
-and signed updates, carries over.
+The result is faster at almost everything a window does, often by several
+times. Around it, Linux moves to GTK 4 with a Vulkan renderer, and
+everything you already use, from typed IPC to installers and signed
+updates, carries over.
 
 There is a lot in this release, so the sections below cover the headlines
 and link to the guides for the rest.
@@ -162,86 +163,95 @@ changes, the old value stays on screen until the new one lands, and
 
 <!-- preview data 220 -->
 
-## Tested without a window
+## Performance: 0.11 and 1.0
 
-Views run in a plain `go test`, without a window, a GPU or a display.
-`ui.NewTester` clicks, types and scrolls, reads the texts and what a screen
-reader would announce, and counts the work each change does:
+Running only what changed pays off everywhere a window spends its time.
+These are frames of the same scenes, written for each version's API and
+built, laid out and painted without a window, on an Apple M5. Each number
+is the median of six runs of Go's benchmarks.
 
-```go
-func TestCounter(t *testing.T) {
-	count := ui.NewSignal(0)
-	tt := ui.NewTester(func() {
-		ui.Column().Children(func() {
-			ui.Textf("%d", count)
-			ui.Button("Increment").OnClick(func() {
-				count.Update(func(n int) int { return n + 1 })
-			})
-		})
-	}, 320, 240)
-	if err := tt.Click("Increment"); err != nil {
-		t.Fatal(err)
-	}
-	if !tt.HasText("1") {
-		t.Errorf("texts %q", tt.Texts())
-	}
-}
-```
+| A frame of | 0.11 | 1.0 | |
+|---|---:|---:|---:|
+| 1,000 labels, none of which changed | 345 µs | 2.1 µs | 163× faster |
+| 1,000 labels, one of which changed | 339 µs | 107 µs | 3.2× faster |
+| a 50 KB Markdown reply at rest | 1,100 µs | 2.1 µs | 527× faster |
+| a 50 KB Markdown reply streaming in | 634 µs | 160 µs | 4.0× faster |
+| a 100,000-line file in the code editor, scrolling | 504 µs | 119 µs | 4.2× faster |
+| a 100,000-line file in the code editor, typing | 572 µs | 355 µs | 1.6× faster |
+| the diff viewer, scrolling | 815 µs | 128 µs | 6.4× faster |
+| the rich text editor, typing | 800 µs | 461 µs | 1.7× faster |
+| a column of 1,000 rows moving | 712 µs | 73 µs | 9.7× faster |
+| a list of 100,000 rows scrolling | 146 µs | 59 µs | 2.5× faster |
+| a dashboard updating live | 181 µs | 53 µs | 3.4× faster |
+| a chart of 15,000 points streaming | 3.65 ms | 2.44 ms | 1.5× faster |
 
-Because the engine knows which binding reads which signal, a test can also
-check that a click updated one text and nothing more, so a regression in
-performance fails like any other bug. To learn more, check out the
-[testing guide](../../docs/ui/testing.md).
+Opening a window costs less too. A window of 1,000 labels takes its first
+frame in 0.69 ms instead of 1.54, allocating 1.6 MB instead of 5.3, and
+once it is open the Go heap it keeps is **0.28 MB instead of 10.3 MB**.
+The counter of this post, built for release, is **9.3 MB** on macOS,
+down from 10.2 MB in 0.11. An app with web pages alone is the same size
+as before, as it links none of `ui`.
 
-## A complete toolkit
+Two scenes are slower:
 
-The new engine carries everything the old one had, and every widget was
-ported to it rather than wrapped: buttons, fields and forms, menus,
-popovers and dialogs, virtualized lists, tables, trees and grids, a code
-editor and a diff viewer, rich text editing, Markdown that streams in,
-charts, video, drag and drop, springs and transitions, shaders written in
-Go's syntax, and Liquid Glass on every platform with the glass plugin.
+| A frame of | 0.11 | 1.0 | |
+|---|---:|---:|---:|
+| 600 boxes, every one moving and changing color | 190 µs | 355 µs | 1.9× slower |
+| the rich text editor, scrolling | 467 µs | 509 µs | 9% slower |
 
-Text editing works with input methods on every platform. VoiceOver,
-Narrator, NVDA and Orca read and act on native UI as they do on other apps.
-Interfaces lay out from the right for Arabic and Hebrew. The same views run
-in browsers, compiled to WebAssembly and drawn with WebGL 2, which is how
-every component in [the docs](../../docs/ui/README.md) runs live on its page.
-
-And apps pay only for what they use. The counter above, built for release,
-is **9.3 MB** on macOS, down from 10.2 MB in 0.11, and a window of native UI
-starts no webview and no second process.
+The first is the worst case for a retained engine: every element changes
+every frame, so the bookkeeping that lets 1.0 skip what did not change
+buys nothing. Scenes like it, a particle system or a game board, are
+better drawn by one element with [`Draw`](../../docs/ui/drawing.md),
+which paints them in a single pass.
 
 ## Linux on GTK 4 and Vulkan
 
-On Linux, MyGo 1.0 moves to GTK 4.14 and WebKitGTK 6.0. Native UI draws
-with Vulkan where the system has a driver, and hands its frames to GTK as
-DMA-BUFs. Assistive technology reads native UI through GTK's
-accessibility, on X11 and Wayland alike.
+MyGo 1.0 moves Linux from GTK 3 and WebKitGTK 4.1 to GTK 4.14 and
+WebKitGTK 6.0, and gives native UI on Linux a renderer of its own:
+Vulkan, on a par with Metal on macOS and Direct3D 11 on Windows. Like the
+rest of MyGo, none of it uses cgo. GTK, Vulkan and the kernel are reached
+through purego and system calls, so Linux builds still cross-compile from
+any machine.
 
-Linux packages now depend on GTK 4. If you ship Debian or RPM packages
-with `mygo build`, their requirements follow on their own. To learn more,
-check out [getting started](../../docs/getting-started.md).
+- **A Vulkan renderer.** Its shaders are compiled to SPIR-V ahead of time
+  and ship in the binary, and frames redraw only the part of the window
+  that changed. The shaders you write in Go's syntax with `ui/shader`
+  run on it too: a compiler written in Go turns them into SPIR-V as the
+  app runs.
+- **Frames go straight to the compositor.** Each frame is handed to GTK
+  as a DMA-BUF, with no copy through memory. On Linux 6.0 and later its
+  GPU fence travels with it as a sync file, so presenting a frame never
+  waits for the GPU on the CPU. Where a system takes no DMA-BUF, frames
+  are copied as before.
+- **One GPU driver per app.** MyGo has GTK draw with its own Vulkan
+  renderer and leaves GDK's OpenGL off, so an app loads the GPU's Vulkan
+  driver alone. Without a GPU, GTK draws with Cairo.
+- **Tray icons without AppIndicator.** MyGo serves StatusNotifierItem and
+  its menus over D-Bus itself, so AppIndicator's library is no longer a
+  dependency.
+- **Accessibility.** Native UI reaches AT-SPI through GTK 4's
+  accessibility, so Orca reads it as it reads other apps.
+- **X11 and Wayland.** Where GTK 4 dropped what windows need on X11, such
+  as positions and keeping above other windows, MyGo sets them itself.
 
-## Phones on the new engine
+On a Radeon 780M at 4K and 60 Hz, compared with the GTK 3 backend it
+replaces:
 
-The same MyGo app runs on iPhones, iPads and Android: pages in the
-system's web view, native UI on Metal or OpenGL ES, and your Go code, bound
-services and events unchanged. In 1.0, native UI on phones runs on the new
-engine as well, with the system's navigation stack and swipe back.
-`mygo dev -platform ios` runs it on a simulator as you edit, and `mygo
-build` makes what the App Store and Google Play take:
+| | GTK 3 | GTK 4 and Vulkan |
+|---|---:|---:|
+| Memory of a native UI counter at rest | 56.5 MB | 47.7 MB |
+| Memory of the gallery at rest | 95.9 MB | 60.9 MB |
+| Memory of a web page, with WebKit's processes | 195.7 MB | 116.0 MB |
+| CPU during an animation at 60 fps | 11–17% | about 7% |
+| Opening a window of native UI | 17.7 ms | 3.1 ms |
 
-```sh
-mygo dev -platform ios         # the booted iOS simulator
-mygo dev -platform android     # the device or emulator adb reaches
-mygo build -platform ios       # a signed .ipa
-mygo build -platform android   # an .apk and an .aab
-```
-
-Phones have widgets of their own in `ui/mobile`, and plugins for the
-camera, location, biometrics, sensors and push notifications. To learn
-more, check out the [phones guide](../../docs/mobile/README.md).
+Apps now need GTK 4.14 or later, and WebKitGTK 6.0 for web pages
+(`sudo apt install libwebkitgtk-6.0-4` on Debian and Ubuntu). An app of
+native UI alone needs GTK only. The Debian, RPM and Arch packages that
+`mygo build` makes depend on them already. To learn more, check out
+[getting started](../../docs/getting-started.md) and
+[distribution](../../docs/distribution.md).
 
 ## Web frontends, unchanged
 
