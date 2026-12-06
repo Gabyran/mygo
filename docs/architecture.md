@@ -3328,7 +3328,14 @@ closed window is retained.
   actions. It makes the tree in memory it keeps from frame to frame (two
   trees, in turn) and tells it under `UpdateAccessibility` only where it
   differs from the last it told (`sameAccess`): a caret blinking or a
-  color changing tells nothing. A backend keeps the tree it is told until the next. Backends keep a
+  color changing tells nothing. The walk takes each subtree nothing
+  changed in from the tree told last (`ui/access_reuse.go`): nodes marked
+  anything, and those holding them, are described again, as are subtrees
+  entered otherwise, showing elsewhere, holding the focus, under a node
+  whose role changed or holding a node that reads more than its own
+  state; `MYGO_CHECK_ACCESS=1` has every tree made whole too and
+  compared. Typing above 600 cells costs a reader 18 µs a key rather
+  than 190. A backend keeps the tree it is told until the next. Backends keep a
   native object per node ID and tell the system what changed between
   trees, updating the objects in place when the tree has the same nodes
   under the same parents (as typing changes only a field's value):
@@ -5158,7 +5165,14 @@ closed window is retained.
     leaving out those outside: outside where their ops draw, by the
     Differ's bounds (`gpu.Builder.BoundBatches`), not their scissor
     rectangles alone, which are mostly the window's (a frame typing into
-    a field above 200 rows drew 7 batches of 400, one call each). The
+    a field above 200 rows drew 7 batches of 400, one call each). Each
+    renderer's frame builder also takes the instances of the ops the
+    Differ finds unchanged from the last frame it built
+    (`gpu.Builder.Differ`, `replay.go`), with what put each in its batch,
+    so the frame's batches are a whole build's, joined the same and drawn
+    with the same shaders, whose drivers round apart: a partial frame's
+    pixels are a whole frame's on any GPU. Typing above 600 cells built
+    in 69 µs rather than 130. The
     area is up to eight rectangles apart
     from each other (`gpu.Part`, from the Differ's, which `gpu.Ages`
     keeps for each drawable, those that meet or nearly do merged, and
